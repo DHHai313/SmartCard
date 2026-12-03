@@ -12,18 +12,26 @@ import com.hospital.app.util.PhotoProcessor;
 import com.hospital.app.util.ProfileCodec;
 
 import java.io.ByteArrayOutputStream;
+import java.security.PublicKey;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Consumer;
 
 public class PatientCardService {
 
     private static final int CLA = 0x80;
     private static final int INS_GET_STATUS = 0x10;
     private static final int INS_ISSUE = 0x11;
+    private static final int INS_GEN_KEYS = 0x12;
+    private static final int INS_WIPE = 0x13;
+    private static final int INS_LOCK = 0x14;
     private static final int INS_VERIFY = 0x20;
     private static final int INS_CHANGE_PIN = 0x24;
     private static final int INS_UNBLOCK = 0x2C;
+    private static final int INS_GET_PUBKEY = 0x30;
+    private static final int INS_SIGN_AUTH = 0x32;
     private static final int INS_WRITE = 0x40;
     private static final int INS_READ = 0x42;
     private static final int INS_PHOTO_WRITE = 0x44;
@@ -76,8 +84,23 @@ public class PatientCardService {
         }
     }
 
+    public synchronized Optional<SimulatorTransport.RawCardMemory> inspectRawMemory() {
+        if (transport instanceof SimulatorTransport sim && sim.isConnected()) {
+            return Optional.of(sim.inspectRawMemory());
+        }
+        return Optional.empty();
+    }
+
     private synchronized byte[] send(int ins, int p1, int p2, byte[] data) {
-        byte[] response = transport.transmit(Apdu.build(CLA, ins, p1, p2, data));
+        return transmitAndCheck(Apdu.build(CLA, ins, p1, p2, data));
+    }
+
+    private synchronized byte[] sendCase4(int ins, int p1, int p2, byte[] data) {
+        return transmitAndCheck(Apdu.buildCase4(CLA, ins, p1, p2, data));
+    }
+
+    private byte[] transmitAndCheck(byte[] apdu) {
+        byte[] response = transport.transmit(apdu);
         if (response == null || response.length < 2) {
             throw new CardCommException("Phản hồi APDU từ thẻ không hợp lệ.");
         }
@@ -105,6 +128,88 @@ public class PatientCardService {
         if (photoJpeg != null && photoJpeg.length > 0) {
             writePhoto(photoJpeg);
         }
+    }
+
+    /**
+     * Luồng phát hành GĐ2: ISSUE_CARD -> GEN_KEYS -> GET_PUBKEY -> đăng ký CardRegistry -> ghi hồ sơ & ảnh mã hóa.
+     *
+     * @return thời gian sinh khóa RSA-2048 (ms)
+     */
+    public synchronized long issueCardWithRsa(
+            String adminPin,
+            String userPin,
+            PatientProfile profile,
+            byte[] photoJpeg,
+            CardRegistry registry,
+            Consumer<String> progressCallback) {
+
+        report(progressCallback, "Đang khởi tạo thẻ và sinh khóa mã hóa dữ liệu AES (DEK)...");
+        send(INS_ISSUE, 0, 0, ByteUtil.packTwoPins(adminPin, userPin));
+
+        report(progressCallback, "Đang sinh cặp khóa RSA-2048 trực tiếp trên thẻ (có thể mất vài giây)...");
+        long genMs = genKeys();
+
+        report(progressCallback, "Đang đọc khóa công khai RSA và đăng ký vào hệ thống...");
+        PublicKey pubKey = getPublicKey();
+        if (registry != null && profile != null && !profile.getPatientCode().isBlank()) {
+            registry.register(profile.getPatientCode(), pubKey);
+        }
+
+        if (profile != null) {
+            report(progressCallback, "Đang mã hóa AES-128-CBC và ghi hồ sơ lên thẻ...");
+            writeProfile(profile);
+        }
+        if (photoJpeg != null && photoJpeg.length > 0) {
+            report(progressCallback, "Đang mã hóa và ghi ảnh đại diện lên thẻ...");
+            writePhoto(photoJpeg);
+        }
+        report(progressCallback, "Hoàn tất phát hành thẻ!");
+        return genMs;
+    }
+
+    private static void report(Consumer<String> cb, String message) {
+        if (cb != null) {
+            cb.accept(message);
+        }
+    }
+
+    public synchronized long genKeys() {
+        long start = System.nanoTime();
+        send(INS_GEN_KEYS, 0, 0, null);
+        return (System.nanoTime() - start) / 1_000_000L;
+    }
+
+    public synchronized byte[] getPublicKeyModulus() {
+        return send(INS_GET_PUBKEY, 0, 0, null);
+    }
+
+    public synchronized byte[] getPublicKeyExponent() {
+        return send(INS_GET_PUBKEY, 1, 0, null);
+    }
+
+    public synchronized PublicKey getPublicKey() {
+        byte[] modulus = getPublicKeyModulus();
+        byte[] exponent = getPublicKeyExponent();
+        try {
+            return CardAuthService.toPublicKey(modulus, exponent);
+        } catch (Exception e) {
+            throw new CardCommException("Không thể dựng khóa công khai RSA từ dữ liệu thẻ: " + e.getMessage(), e);
+        }
+    }
+
+    public synchronized byte[] signAuth(byte[] challenge) {
+        if (challenge == null || challenge.length < 16 || challenge.length > 64) {
+            throw new IllegalArgumentException("Challenge phải dài từ 16 đến 64 byte.");
+        }
+        return sendCase4(INS_SIGN_AUTH, 0, 0, challenge);
+    }
+
+    public synchronized void lockCard(String adminPin) {
+        send(INS_LOCK, 0, 0, ByteUtil.ascii(adminPin));
+    }
+
+    public synchronized void wipeCard(String adminPin) {
+        send(INS_WIPE, 0, 0, ByteUtil.ascii(adminPin));
     }
 
     public synchronized void verifyPin(String pin) {

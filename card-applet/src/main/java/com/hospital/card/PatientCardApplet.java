@@ -7,15 +7,24 @@ import javacard.framework.ISOException;
 import javacard.framework.JCSystem;
 import javacard.framework.OwnerPIN;
 import javacard.framework.Util;
+import javacard.security.KeyBuilder;
+import javacard.security.KeyPair;
+import javacard.security.RSAPublicKey;
+import javacard.security.Signature;
 
 public class PatientCardApplet extends Applet {
 
     private static final byte CLA_PROP = (byte) 0x80;
     private static final byte INS_GET_STATUS = 0x10;
     private static final byte INS_ISSUE = 0x11;
+    private static final byte INS_GEN_KEYS = 0x12;
+    private static final byte INS_WIPE = 0x13;
+    private static final byte INS_LOCK = 0x14;
     private static final byte INS_VERIFY = 0x20;
     private static final byte INS_CHANGE_PIN = 0x24;
     private static final byte INS_UNBLOCK = 0x2C;
+    private static final byte INS_GET_PUBKEY = 0x30;
+    private static final byte INS_SIGN_AUTH = 0x32;
     private static final byte INS_WRITE = 0x40;
     private static final byte INS_READ = 0x42;
     private static final byte INS_PHOTO_WRITE = 0x44;
@@ -31,7 +40,7 @@ public class PatientCardApplet extends Applet {
     private static final byte ADMIN_TRY_LIMIT = 5;
     private static final byte PIN_MIN = 4;
     private static final byte PIN_MAX = 8;
-    private static final byte VERSION = 1;
+    private static final byte VERSION = 2;
 
     private static final short SW_PIN_BLOCKED = (short) 0x6983;
 
@@ -40,28 +49,43 @@ public class PatientCardApplet extends Applet {
     private static final byte TAG_CONSENT = 12;
     private static final byte[] MAX_LEN = {0, 16, 64, 4, 1, 1, 15, 96, 96, 16, 96, 0, 1};
 
-    private static final short CHUNK = 240;
+    private static final short CHUNK = SecureStore.CHUNK;
     private static final short PHOTO_CHUNKS = 26;
     private static final short PHOTO_MAX = 6144;
+    private static final byte[] PFX_AUTH = {0x41, 0x55, 0x54, 0x48};
 
     private final OwnerPIN userPin;
     private final OwnerPIN adminPin;
+    private final SecureStore sec;
     private final byte[] store;
     private final byte[] fieldLen;
     private final byte[] photo;
+    private final byte[] photoNonce;
     private final short[] fieldOff;
     private final short[] pos;
+    private final KeyPair rsa;
+    private final Signature sig;
+    private final byte[] flag;
     private short photoLen;
     private byte state;
+    private boolean keysReady;
 
     private PatientCardApplet() {
         userPin = new OwnerPIN(PIN_TRY_LIMIT, PIN_MAX);
         adminPin = new OwnerPIN(ADMIN_TRY_LIMIT, PIN_MAX);
+        sec = new SecureStore();
+        photoNonce = new byte[12];
+        rsa = new KeyPair(KeyPair.ALG_RSA_CRT, KeyBuilder.LENGTH_RSA_2048);
+        sig = Signature.getInstance(Signature.ALG_RSA_SHA_256_PKCS1, false);
+        flag = JCSystem.makeTransientByteArray((short) 1, JCSystem.CLEAR_ON_DESELECT);
+
         fieldOff = new short[(short) (TAG_COUNT + 1)];
         short off = 0;
         for (short t = 1; t <= TAG_COUNT; t = (short) (t + 1)) {
             fieldOff[t] = off;
-            off = (short) (off + MAX_LEN[t]);
+            if (MAX_LEN[t] != 0) {
+                off = (short) (off + SecureStore.BLK + SecureStore.padLen(MAX_LEN[t]));
+            }
         }
         store = new byte[off];
         fieldLen = new byte[(short) (TAG_COUNT + 1)];
@@ -81,6 +105,7 @@ public class PatientCardApplet extends Applet {
     public void deselect() {
         userPin.reset();
         adminPin.reset();
+        sec.lock();
     }
 
     public void process(APDU apdu) {
@@ -98,6 +123,15 @@ public class PatientCardApplet extends Applet {
             case INS_ISSUE:
                 issueCard(apdu);
                 break;
+            case INS_GEN_KEYS:
+                genKeys(apdu);
+                break;
+            case INS_WIPE:
+                wipeCard(apdu);
+                break;
+            case INS_LOCK:
+                lockCard(apdu);
+                break;
             case INS_VERIFY:
                 verifyPin(apdu);
                 break;
@@ -106,6 +140,12 @@ public class PatientCardApplet extends Applet {
                 break;
             case INS_UNBLOCK:
                 unblockPin(apdu);
+                break;
+            case INS_GET_PUBKEY:
+                getPubKey(apdu);
+                break;
+            case INS_SIGN_AUTH:
+                signAuth(apdu);
                 break;
             case INS_WRITE:
                 writeField(apdu);
@@ -136,7 +176,7 @@ public class PatientCardApplet extends Applet {
         buf[1] = userPin.getTriesRemaining();
         buf[2] = userPin.isValidated() ? (byte) 1 : (byte) 0;
         buf[3] = VERSION;
-        buf[4] = (byte) (photoLen > 0 ? 2 : 0);
+        buf[4] = (byte) ((photoLen > 0 ? 2 : 0) | (keysReady ? 1 : 0));
         apdu.setOutgoingAndSend((short) 0, (short) 5);
     }
 
@@ -152,9 +192,104 @@ public class PatientCardApplet extends Applet {
         adminPin.update(buf, pos[0], (byte) pos[1]);
         userPin.update(buf, pos[2], (byte) pos[3]);
         userPin.check(buf, pos[2], (byte) pos[3]);
-        store[fieldOff[TAG_CONSENT]] = (byte) 3;
+        sec.create(buf, pos[0], pos[1], pos[2], pos[3]);
+        buf[0] = (byte) 3;
+        sec.encrypt(buf, (short) 0, (short) 1, store, fieldOff[TAG_CONSENT]);
         fieldLen[TAG_CONSENT] = (byte) 1;
         state = STATE_ACTIVE;
+    }
+
+    private void genKeys(APDU apdu) {
+        requireValidated();
+        if (keysReady) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        rsa.genKeyPair();
+        keysReady = true;
+    }
+
+    private void requireKeys() {
+        if (state != STATE_ACTIVE || !keysReady) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
+    }
+
+    private void getPubKey(APDU apdu) {
+        requireKeys();
+        byte[] buf = apdu.getBuffer();
+        RSAPublicKey pub = (RSAPublicKey) rsa.getPublic();
+        short n;
+        if (buf[ISO7816.OFFSET_P1] == 0) {
+            n = pub.getModulus(buf, (short) 0);
+        } else if (buf[ISO7816.OFFSET_P1] == 1) {
+            n = pub.getExponent(buf, (short) 0);
+        } else {
+            ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
+            return;
+        }
+        apdu.setOutgoingAndSend((short) 0, n);
+    }
+
+    private void signAuth(APDU apdu) {
+        requireKeys();
+        short lc = receive(apdu);
+        if (lc < 16 || lc > 64) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        byte[] buf = apdu.getBuffer();
+        flag[0] = userPin.isValidated() ? (byte) 1 : (byte) 0;
+        sig.init(rsa.getPrivate(), Signature.MODE_SIGN);
+        sig.update(PFX_AUTH, (short) 0, (short) 4);
+        sig.update(flag, (short) 0, (short) 1);
+        sig.update(buf, ISO7816.OFFSET_CDATA, lc);
+        short n = sig.sign(PFX_AUTH, (short) 0, (short) 0, buf, (short) 0);
+        apdu.setOutgoingAndSend((short) 0, n);
+    }
+
+    private void checkAdmin(APDU apdu) {
+        if (state == STATE_BLANK) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        if (adminPin.getTriesRemaining() == 0) {
+            ISOException.throwIt(SW_PIN_BLOCKED);
+        }
+        short lc = receive(apdu);
+        if (lc > PIN_MAX) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        byte[] buf = apdu.getBuffer();
+        if (!adminPin.check(buf, ISO7816.OFFSET_CDATA, (byte) lc)) {
+            pinFailed(adminPin, false);
+        }
+    }
+
+    private void lockCard(APDU apdu) {
+        if (state != STATE_ACTIVE) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        checkAdmin(apdu);
+        userPin.reset();
+        adminPin.reset();
+        sec.lock();
+        state = STATE_LOCKED;
+    }
+
+    private void wipeCard(APDU apdu) {
+        checkAdmin(apdu);
+        Util.arrayFillNonAtomic(store, (short) 0, (short) store.length, (byte) 0);
+        Util.arrayFillNonAtomic(fieldLen, (short) 0, (short) fieldLen.length, (byte) 0);
+        Util.arrayFillNonAtomic(photo, (short) 0, (short) photo.length, (byte) 0);
+        Util.arrayFillNonAtomic(photoNonce, (short) 0, (short) photoNonce.length, (byte) 0);
+        photoLen = 0;
+        if (keysReady) {
+            rsa.getPrivate().clearKey();
+            rsa.getPublic().clearKey();
+            keysReady = false;
+        }
+        sec.erase();
+        userPin.reset();
+        adminPin.reset();
+        state = STATE_BLANK;
     }
 
     private void verifyPin(APDU apdu) {
@@ -170,8 +305,10 @@ public class PatientCardApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
         if (!userPin.check(buf, ISO7816.OFFSET_CDATA, (byte) lc)) {
+            sec.lock();
             pinFailed(userPin, true);
         }
+        sec.unlock(buf, ISO7816.OFFSET_CDATA, lc, true);
     }
 
     private void changePin(APDU apdu) {
@@ -181,9 +318,13 @@ public class PatientCardApplet extends Applet {
         parseTwoPins(buf, lc);
         checkPinFormat(buf, pos[2], pos[3]);
         if (!userPin.check(buf, pos[0], (byte) pos[1])) {
+            sec.lock();
             pinFailed(userPin, true);
         }
+        JCSystem.beginTransaction();
+        sec.rewrapUser(buf, pos[2], pos[3]);
         userPin.update(buf, pos[2], (byte) pos[3]);
+        JCSystem.commitTransaction();
         userPin.check(buf, pos[2], (byte) pos[3]);
     }
 
@@ -201,9 +342,14 @@ public class PatientCardApplet extends Applet {
         if (!adminPin.check(buf, pos[0], (byte) pos[1])) {
             pinFailed(adminPin, false);
         }
+        JCSystem.beginTransaction();
+        sec.unlock(buf, pos[0], pos[1], false);
+        sec.rewrapUser(buf, pos[2], pos[3]);
         userPin.update(buf, pos[2], (byte) pos[3]);
-        adminPin.reset();
         state = STATE_ACTIVE;
+        JCSystem.commitTransaction();
+        sec.lock();
+        adminPin.reset();
     }
 
     private void writeField(APDU apdu) {
@@ -216,10 +362,12 @@ public class PatientCardApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
         JCSystem.beginTransaction();
-        if (lc > 0) {
-            Util.arrayCopy(buf, ISO7816.OFFSET_CDATA, store, fieldOff[tag], lc);
+        if (lc == 0) {
+            fieldLen[tag] = (byte) 0;
+        } else {
+            sec.encrypt(buf, ISO7816.OFFSET_CDATA, lc, store, fieldOff[tag]);
+            fieldLen[tag] = (byte) lc;
         }
-        fieldLen[tag] = (byte) lc;
         JCSystem.commitTransaction();
     }
 
@@ -229,9 +377,11 @@ public class PatientCardApplet extends Applet {
         short tag = (short) (buf[ISO7816.OFFSET_P1] & 0xFF);
         checkTag(tag);
         short len = (short) (fieldLen[tag] & 0xFF);
-        if (len > 0) {
-            Util.arrayCopyNonAtomic(store, fieldOff[tag], buf, (short) 0, len);
+        if (len == 0) {
+            apdu.setOutgoingAndSend((short) 0, (short) 0);
+            return;
         }
+        sec.decrypt(store, fieldOff[tag], len, buf, (short) 0);
         apdu.setOutgoingAndSend((short) 0, len);
     }
 
@@ -248,8 +398,12 @@ public class PatientCardApplet extends Applet {
         }
         if (idx == 0) {
             photoLen = 0;
+            sec.randomBytes(photoNonce, (short) 0, (short) 12);
         }
-        Util.arrayCopy(buf, ISO7816.OFFSET_CDATA, photo, (short) (idx * CHUNK), lc);
+        if (lc < CHUNK) {
+            Util.arrayFillNonAtomic(buf, (short) (ISO7816.OFFSET_CDATA + lc), (short) (CHUNK - lc), (byte) 0);
+        }
+        sec.encryptChunk(photoNonce, idx, buf, ISO7816.OFFSET_CDATA, photo, (short) (idx * CHUNK));
     }
 
     private void photoCommit(APDU apdu) {
@@ -284,7 +438,7 @@ public class PatientCardApplet extends Applet {
         if (n > CHUNK) {
             n = CHUNK;
         }
-        Util.arrayCopyNonAtomic(photo, start, buf, (short) 0, n);
+        sec.decryptChunk(photoNonce, idx, photo, start, buf, (short) 0);
         apdu.setOutgoingAndSend((short) 0, n);
     }
 
@@ -353,6 +507,9 @@ public class PatientCardApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
         }
         if (!userPin.isValidated()) {
+            ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+        }
+        if (!sec.isLoaded()) {
             ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
         }
     }

@@ -88,7 +88,7 @@ class PatientCardAppletTest {
         assertEquals(1, st1.getData()[0]); // ACTIVE
         assertEquals(3, st1.getData()[1]); // 3 tries
         assertEquals(1, st1.getData()[2]); // validated
-        assertEquals(1, st1.getData()[3]); // version 1
+        assertEquals(2, st1.getData()[3]); // version 2 (GĐ2)
 
         ResponseAPDU second = send(INS_ISSUE, 0, 0, packTwoPins("999999", "123456"));
         assertEquals(0x6985, second.getSW());

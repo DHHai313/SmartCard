@@ -1,16 +1,21 @@
 package com.hospital.app.ui;
 
+import com.hospital.app.card.SimulatorTransport;
 import com.hospital.app.model.CardState;
 import com.hospital.app.model.CardStatus;
 import com.hospital.app.model.Role;
+import com.hospital.app.service.CardAuthService;
+import com.hospital.app.service.CardRegistry;
+import com.hospital.app.service.DemoSeeder;
 import com.hospital.app.service.PatientCardService;
 import com.hospital.app.ui.dialog.PinDialog;
+import com.hospital.app.ui.dialog.RawMemoryDialog;
+import com.hospital.app.ui.panel.AdminCardControlPanel;
 import com.hospital.app.ui.panel.ChangePinPanel;
 import com.hospital.app.ui.panel.ConnectionSettingsPanel;
 import com.hospital.app.ui.panel.IssueCardPanel;
 import com.hospital.app.ui.panel.MockupPanels;
 import com.hospital.app.ui.panel.ProfilePanel;
-import com.hospital.app.ui.panel.UnblockPinPanel;
 import net.miginfocom.swing.MigLayout;
 
 import javax.swing.BorderFactory;
@@ -18,6 +23,7 @@ import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.SwingConstants;
 import javax.swing.SwingWorker;
@@ -28,13 +34,14 @@ import java.awt.Dimension;
 import java.awt.Font;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 
 public class MainFrame extends JFrame {
 
     private static final String PAGE_ISSUE = "issue";
     private static final String PAGE_PROFILE = "profile";
     private static final String PAGE_CHANGE_PIN = "change_pin";
-    private static final String PAGE_UNBLOCK = "unblock";
+    private static final String PAGE_ADMIN_CARD = "admin_card";
     private static final String PAGE_SETTINGS = "settings";
     private static final String PAGE_MOCK_EXAM = "mock_exam";
     private static final String PAGE_MOCK_HISTORY = "mock_history";
@@ -42,11 +49,15 @@ public class MainFrame extends JFrame {
     private static final String PAGE_MOCK_ADMIN = "mock_admin";
 
     private final PatientCardService cardService;
+    private final CardRegistry registry;
+    private final CardAuthService authService;
 
     private final JComboBox<Role> roleCombo = new JComboBox<>(Role.values());
-    private final JLabel connPill = new JLabel("Đang kết nối...");
+    private final JLabel connPill = new JLabel("Đang khởi tạo...");
+    private final JLabel authPill = new JLabel("RSA: —");
     private final JLabel statePill = new JLabel("—");
     private final JLabel pinPill = new JLabel("PIN: —");
+    private final JButton rawMemBtn = new JButton("Bản mã AES");
     private final JButton verifyPinBtn = new JButton("Nhập PIN");
     private final JButton reinsertBtn = new JButton("Rút / Cắm lại thẻ");
     private final JButton refreshBtn = new JButton("Làm mới");
@@ -58,32 +69,31 @@ public class MainFrame extends JFrame {
 
     private final ProfilePanel profilePanel;
 
-    public MainFrame(PatientCardService cardService) {
-        super("Hệ thống Thẻ Bệnh Nhân Smart Card — Giai đoạn 1 (Demo)");
+    public MainFrame(PatientCardService cardService, CardRegistry registry, CardAuthService authService) {
+        super("Hệ thống Thẻ Bệnh Nhân Smart Card — Giai đoạn 2 (AES-128 & RSA-2048)");
         this.cardService = cardService;
+        this.registry = registry;
+        this.authService = authService;
 
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        setMinimumSize(new Dimension(1080, 680));
-        setSize(1180, 740);
+        setMinimumSize(new Dimension(1120, 700));
+        setSize(1240, 760);
         setLayout(new BorderLayout());
 
-        // Thanh trên cùng (chọn vai trò + thanh trạng thái thẻ)
         add(buildHeaderAndStatusBar(), BorderLayout.NORTH);
 
-        // Thanh điều hướng bên trái
-        sidebarPanel.setLayout(new MigLayout("insets 14 10 14 10, wrap 1, fillx", "[220!, fill]"));
+        sidebarPanel.setLayout(new MigLayout("insets 14 10 14 10, wrap 1, fillx", "[225!, fill]"));
         sidebarPanel.setBackground(Color.WHITE);
         sidebarPanel.setBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, new Color(226, 232, 240)));
         add(sidebarPanel, BorderLayout.WEST);
 
-        // Khu vực nội dung chính
         contentPanel.setBackground(new Color(244, 246, 249));
-        profilePanel = new ProfilePanel(cardService, this::refreshCardStatus);
-        contentPanel.add(new IssueCardPanel(cardService, this::refreshCardStatus), PAGE_ISSUE);
+        profilePanel = new ProfilePanel(cardService, authService, this::refreshCardStatus);
+        contentPanel.add(new IssueCardPanel(cardService, registry, this::refreshCardStatus), PAGE_ISSUE);
         contentPanel.add(profilePanel, PAGE_PROFILE);
         contentPanel.add(new ChangePinPanel(cardService, this::refreshCardStatus), PAGE_CHANGE_PIN);
-        contentPanel.add(new UnblockPinPanel(cardService, this::refreshCardStatus), PAGE_UNBLOCK);
-        contentPanel.add(new ConnectionSettingsPanel(cardService, this::refreshCardStatus), PAGE_SETTINGS);
+        contentPanel.add(new AdminCardControlPanel(cardService, authService, registry, this::refreshCardStatus), PAGE_ADMIN_CARD);
+        contentPanel.add(new ConnectionSettingsPanel(cardService, registry, this::refreshCardStatus), PAGE_SETTINGS);
         contentPanel.add(MockupPanels.createExamPanel(), PAGE_MOCK_EXAM);
         contentPanel.add(MockupPanels.createHistoryPanel(), PAGE_MOCK_HISTORY);
         contentPanel.add(MockupPanels.createWalletPanel(), PAGE_MOCK_WALLET);
@@ -91,21 +101,21 @@ public class MainFrame extends JFrame {
         add(contentPanel, BorderLayout.CENTER);
 
         roleCombo.addActionListener(e -> onRoleSelected((Role) roleCombo.getSelectedItem()));
+        rawMemBtn.addActionListener(e -> openRawMemoryDialog());
         verifyPinBtn.addActionListener(e -> openPinDialogFromBar());
         refreshBtn.addActionListener(e -> refreshCardStatus());
         reinsertBtn.addActionListener(e -> reinsertCard());
 
-        roleCombo.setSelectedItem(Role.STAFF);
-        onRoleSelected(Role.STAFF);
+        roleCombo.setSelectedItem(Role.PATIENT);
+        onRoleSelected(Role.PATIENT);
 
         setLocationRelativeTo(null);
-        connectAndRefreshOnStartup();
+        connectAndSeedDemoOnStartup();
     }
 
     private JPanel buildHeaderAndStatusBar() {
         JPanel wrapper = new JPanel(new BorderLayout());
 
-        // Thanh tiêu đề + chọn vai trò
         JPanel topBar = new JPanel(new MigLayout("insets 10 16 10 16, fillx", "[grow][]8[]12[]"));
         topBar.setBackground(new Color(15, 23, 42));
 
@@ -113,34 +123,38 @@ public class MainFrame extends JFrame {
         brand.setFont(brand.getFont().deriveFont(Font.BOLD, 15.5f));
         brand.setForeground(Color.WHITE);
 
-        JLabel demoBadge = new JLabel("Demo GĐ1 — Chưa đăng nhập Backend");
-        demoBadge.setOpaque(true);
-        demoBadge.setBackground(new Color(51, 65, 85));
-        demoBadge.setForeground(new Color(226, 232, 240));
-        demoBadge.setFont(demoBadge.getFont().deriveFont(11.5f));
-        demoBadge.setBorder(BorderFactory.createEmptyBorder(4, 10, 4, 10));
+        JLabel stageBadge = new JLabel("GĐ2 — AES-128 & RSA-2048 (Local Registry)");
+        stageBadge.setOpaque(true);
+        stageBadge.setBackground(new Color(30, 58, 138));
+        stageBadge.setForeground(new Color(219, 234, 254));
+        stageBadge.setFont(stageBadge.getFont().deriveFont(Font.BOLD, 11.5f));
+        stageBadge.setBorder(BorderFactory.createEmptyBorder(4, 10, 4, 10));
 
         JLabel roleLabel = new JLabel("Vai trò:");
         roleLabel.setForeground(new Color(203, 213, 225));
 
         topBar.add(brand, "growx");
-        topBar.add(demoBadge);
+        topBar.add(stageBadge);
         topBar.add(roleLabel);
         topBar.add(roleCombo, "w 200!");
 
-        // Thanh trạng thái thẻ
-        JPanel statusBar = new JPanel(new MigLayout("insets 7 16 7 16, fillx", "[]10[]10[][grow][]8[]8[]"));
+        JPanel statusBar = new JPanel(new MigLayout("insets 7 16 7 16, fillx", "[]8[]8[]8[][grow][]6[]6[]6[]"));
         statusBar.setBackground(new Color(248, 250, 252));
         statusBar.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(226, 232, 240)));
 
         stylePill(connPill, new Color(226, 232, 240), new Color(51, 65, 85));
+        stylePill(authPill, new Color(226, 232, 240), new Color(51, 65, 85));
         stylePill(statePill, new Color(226, 232, 240), new Color(51, 65, 85));
         stylePill(pinPill, new Color(226, 232, 240), new Color(51, 65, 85));
 
+        rawMemBtn.setToolTipText("Demo Simulator: xem bản mã AES-128-CBC trực tiếp trong EEPROM của thẻ");
+
         statusBar.add(connPill);
+        statusBar.add(authPill);
         statusBar.add(statePill);
         statusBar.add(pinPill);
         statusBar.add(new JLabel(), "growx");
+        statusBar.add(rawMemBtn);
         statusBar.add(verifyPinBtn);
         statusBar.add(reinsertBtn);
         statusBar.add(refreshBtn);
@@ -192,12 +206,12 @@ public class MainFrame extends JFrame {
                 defaultPage = PAGE_PROFILE;
             }
             case ADMIN -> {
-                addNav("Mở khóa thẻ (PIN Admin)", PAGE_UNBLOCK, false);
+                addNav("Quản trị thẻ (Khóa/Mở/Thu hồi)", PAGE_ADMIN_CARD, false);
                 addNav("Phát hành thẻ mới", PAGE_ISSUE, false);
                 addNav("Hồ sơ trên thẻ", PAGE_PROFILE, false);
-                addNav("Cài đặt kết nối thẻ", PAGE_SETTINGS, false);
+                addNav("Cài đặt kết nối & Demo", PAGE_SETTINGS, false);
                 addNav("Tài khoản & Nhật ký (Mockup)", PAGE_MOCK_ADMIN, true);
-                defaultPage = PAGE_UNBLOCK;
+                defaultPage = PAGE_ADMIN_CARD;
             }
             default -> defaultPage = PAGE_PROFILE;
         }
@@ -229,11 +243,15 @@ public class MainFrame extends JFrame {
         }
     }
 
-    private void connectAndRefreshOnStartup() {
+    private void connectAndSeedDemoOnStartup() {
+        connPill.setText("Đang khởi tạo thẻ mẫu...");
         new SwingWorker<Void, Void>() {
             @Override
             protected Void doInBackground() {
                 cardService.connect();
+                if (cardService.isSimulatorMode()) {
+                    DemoSeeder.seedDemoCard(cardService, registry);
+                }
                 return null;
             }
 
@@ -242,6 +260,17 @@ public class MainFrame extends JFrame {
                 refreshCardStatus();
             }
         }.execute();
+    }
+
+    private void openRawMemoryDialog() {
+        Optional<SimulatorTransport.RawCardMemory> mem = cardService.inspectRawMemory();
+        if (mem.isEmpty()) {
+            JOptionPane.showMessageDialog(this,
+                    "Tính năng xem bản mã thô chỉ khả dụng ở chế độ Simulator.",
+                    "Thông báo", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        new RawMemoryDialog(this, mem.get()).setVisible(true);
     }
 
     private void openPinDialogFromBar() {
@@ -285,60 +314,84 @@ public class MainFrame extends JFrame {
     }
 
     public void refreshCardStatus() {
-        new SwingWorker<CardStatus, Void>() {
+        new SwingWorker<StatusSnapshot, Void>() {
             @Override
-            protected CardStatus doInBackground() {
+            protected StatusSnapshot doInBackground() {
                 if (!cardService.isConnected()) {
                     return null;
                 }
-                return cardService.getStatus();
+                CardStatus status = cardService.getStatus();
+                CardAuthService.AuthResult auth = authService.authenticateConnectedCard();
+                return new StatusSnapshot(status, auth);
             }
 
             @Override
             protected void done() {
                 try {
-                    CardStatus st = get();
-                    if (st == null) {
+                    StatusSnapshot snap = get();
+                    if (snap == null) {
                         stylePill(connPill, new Color(254, 226, 226), new Color(185, 28, 28));
-                        connPill.setText("● Chưa kết nối thẻ");
+                        connPill.setText("● Chưa kết nối");
+                        authPill.setText("RSA: —");
                         statePill.setText("Trạng thái: —");
                         pinPill.setText("PIN: —");
+                        rawMemBtn.setVisible(false);
                         return;
                     }
+                    CardStatus st = snap.status;
+                    CardAuthService.AuthResult auth = snap.auth;
+
                     String mode = cardService.isSimulatorMode() ? "Simulator" : "PC/SC";
                     stylePill(connPill, new Color(220, 252, 231), new Color(22, 101, 52));
-                    connPill.setText("● Đã kết nối (" + mode + ")");
+                    connPill.setText("● " + mode + " (v" + st.protocolVersion() + ")");
+                    rawMemBtn.setVisible(cardService.isSimulatorMode());
+
+                    // Huy hiệu xác thực RSA
+                    authPill.setToolTipText(auth.message());
+                    if (auth.isValid()) {
+                        stylePill(authPill, new Color(22, 163, 74), Color.WHITE);
+                        authPill.setText("[OK] Thẻ hợp lệ");
+                    } else if (auth.state() == CardAuthService.AuthState.BLANK) {
+                        stylePill(authPill, new Color(241, 245, 249), new Color(71, 85, 105));
+                        authPill.setText("RSA: Chưa có khóa");
+                    } else if (auth.state() == CardAuthService.AuthState.LOCKED) {
+                        stylePill(authPill, new Color(254, 243, 199), new Color(146, 64, 14));
+                        authPill.setText("RSA: Thẻ bị khóa");
+                    } else {
+                        stylePill(authPill, new Color(220, 38, 38), Color.WHITE);
+                        authPill.setText("[!] Thẻ không xác thực được");
+                    }
 
                     switch (st.state()) {
                         case BLANK -> {
                             stylePill(statePill, new Color(254, 243, 199), new Color(146, 64, 14));
-                            statePill.setText("Trạng thái: BLANK (Thẻ trắng)");
+                            statePill.setText("BLANK");
                         }
                         case ACTIVE -> {
                             stylePill(statePill, new Color(219, 234, 254), new Color(30, 64, 175));
-                            statePill.setText("Trạng thái: ACTIVE" + (st.hasPhoto() ? " · Có ảnh" : ""));
+                            statePill.setText("ACTIVE" + (st.hasPhoto() ? " · Có ảnh" : ""));
                         }
                         case LOCKED -> {
                             stylePill(statePill, new Color(254, 226, 226), new Color(185, 28, 28));
-                            statePill.setText("Trạng thái: LOCKED (Đã khóa)");
+                            statePill.setText("LOCKED");
                         }
                     }
 
                     if (st.state() == CardState.BLANK) {
                         stylePill(pinPill, new Color(241, 245, 249), new Color(71, 85, 105));
-                        pinPill.setText("PIN: Chưa thiết lập");
+                        pinPill.setText("PIN: Chưa đặt");
                         verifyPinBtn.setEnabled(false);
                     } else if (st.state() == CardState.LOCKED) {
                         stylePill(pinPill, new Color(254, 226, 226), new Color(185, 28, 28));
-                        pinPill.setText("PIN: Đã khóa (0/3)");
+                        pinPill.setText("PIN: Đã khóa");
                         verifyPinBtn.setEnabled(true);
                     } else if (st.pinValidated()) {
                         stylePill(pinPill, new Color(220, 252, 231), new Color(22, 101, 52));
-                        pinPill.setText("PIN: Đã xác thực (" + st.pinTriesRemaining() + "/3)");
+                        pinPill.setText("PIN: OK (" + st.pinTriesRemaining() + "/3)");
                         verifyPinBtn.setEnabled(false);
                     } else {
                         stylePill(pinPill, new Color(241, 245, 249), new Color(51, 65, 85));
-                        pinPill.setText("PIN: Chưa xác thực (còn " + st.pinTriesRemaining() + "/3)");
+                        pinPill.setText("PIN: Chưa nhập (" + st.pinTriesRemaining() + "/3)");
                         verifyPinBtn.setEnabled(true);
                     }
                     reinsertBtn.setEnabled(cardService.isSimulatorMode());
@@ -348,5 +401,8 @@ public class MainFrame extends JFrame {
                 }
             }
         }.execute();
+    }
+
+    private record StatusSnapshot(CardStatus status, CardAuthService.AuthResult auth) {
     }
 }
