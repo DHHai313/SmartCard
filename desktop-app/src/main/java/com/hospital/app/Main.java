@@ -1,23 +1,26 @@
 package com.hospital.app;
 
 import com.formdev.flatlaf.FlatLightLaf;
+import com.hospital.app.card.SimulatorTransport;
+import com.hospital.app.service.PatientCardService;
+import com.hospital.app.ui.MainFrame;
 
-import javax.swing.JFrame;
-import javax.swing.JLabel;
-import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
-import java.awt.Dimension;
+import javax.swing.UIManager;
+import java.awt.Font;
 
 public class Main {
 
     public static void main(String[] args) {
         FlatLightLaf.setup();
+        UIManager.put("defaultFont", new Font("Segoe UI", Font.PLAIN, 13));
+        UIManager.put("Button.arc", 8);
+        UIManager.put("Component.arc", 8);
+        UIManager.put("TextComponent.arc", 8);
+
         SwingUtilities.invokeLater(() -> {
-            JFrame frame = new JFrame("Hệ thống Thẻ Bệnh Nhân Smart Card");
-            frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-            frame.setMinimumSize(new Dimension(900, 600));
-            frame.add(new JLabel("Giai đoạn 0 - Môi trường FlatLaf đã sẵn sàng", SwingConstants.CENTER));
-            frame.setLocationRelativeTo(null);
+            PatientCardService cardService = new PatientCardService(new SimulatorTransport());
+            MainFrame frame = new MainFrame(cardService);
             frame.setVisible(true);
         });
     }
