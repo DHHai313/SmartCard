@@ -1,16 +1,29 @@
 package com.hospital.app.card;
 
 import com.hospital.card.PatientCardApplet;
+import com.licel.jcardsim.base.Simulator;
 import com.licel.jcardsim.smartcardio.CardSimulator;
 import com.licel.jcardsim.utils.AIDUtil;
 import javacard.framework.AID;
 
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.Arrays;
 
 public class SimulatorTransport implements CardTransport {
 
     public static final String APPLET_AID_HEX = "F050415449454E5401";
+
+    public record RawCardMemory(
+            byte[] store,
+            byte[] fieldLen,
+            byte[] photo,
+            int photoLen,
+            byte[] photoNonce
+    ) {
+    }
 
     private CardSimulator simulator;
     private AID aid;
@@ -36,7 +49,7 @@ public class SimulatorTransport implements CardTransport {
     }
 
     /**
-     * Đặt lại phiên làm việc (giả lập rút thẻ và cắm lại cùng thẻ đó — xóa trạng thái xác thực PIN).
+     * Đặt lại phiên làm việc (giả lập rút thẻ và cắm lại cùng thẻ đó — xóa trạng thái xác thực PIN và DEK RAM).
      */
     public synchronized void reinsertCard() throws CardCommException {
         if (simulator == null) {
@@ -58,6 +71,42 @@ public class SimulatorTransport implements CardTransport {
         simulator = null;
         connected = false;
         connect();
+    }
+
+    /**
+     * Đọc bản mã thô trong bộ nhớ EEPROM của applet trên Simulator (chỉ dùng cho nút demo và kiểm thử).
+     */
+    public synchronized RawCardMemory inspectRawMemory() {
+        if (simulator == null || aid == null) {
+            throw new CardCommException("Simulator chưa được khởi tạo.");
+        }
+        try {
+            Field rtField = Simulator.class.getDeclaredField("runtime");
+            rtField.setAccessible(true);
+            Object runtime = rtField.get(simulator);
+            Method getApplet = runtime.getClass().getDeclaredMethod("getApplet", AID.class);
+            getApplet.setAccessible(true);
+            Object applet = getApplet.invoke(runtime, aid);
+
+            byte[] store = copyByteField(applet, "store");
+            byte[] fieldLen = copyByteField(applet, "fieldLen");
+            byte[] photo = copyByteField(applet, "photo");
+            byte[] photoNonce = copyByteField(applet, "photoNonce");
+            Field photoLenField = PatientCardApplet.class.getDeclaredField("photoLen");
+            photoLenField.setAccessible(true);
+            short photoLen = photoLenField.getShort(applet);
+
+            return new RawCardMemory(store, fieldLen, photo, photoLen & 0xFFFF, photoNonce);
+        } catch (Exception e) {
+            throw new CardCommException("Không thể đọc bộ nhớ thô trên Simulator: " + e.getMessage(), e);
+        }
+    }
+
+    private static byte[] copyByteField(Object target, String fieldName) throws Exception {
+        Field f = PatientCardApplet.class.getDeclaredField(fieldName);
+        f.setAccessible(true);
+        byte[] arr = (byte[]) f.get(target);
+        return Arrays.copyOf(arr, arr.length);
     }
 
     @Override

@@ -2,6 +2,9 @@ package com.hospital.app;
 
 import com.formdev.flatlaf.FlatLightLaf;
 import com.hospital.app.card.SimulatorTransport;
+import com.hospital.app.service.CardAuthService;
+import com.hospital.app.service.CardRegistry;
+import com.hospital.app.service.LocalCardRegistry;
 import com.hospital.app.service.PatientCardService;
 import com.hospital.app.ui.MainFrame;
 
@@ -20,7 +23,9 @@ public class Main {
 
         SwingUtilities.invokeLater(() -> {
             PatientCardService cardService = new PatientCardService(new SimulatorTransport());
-            MainFrame frame = new MainFrame(cardService);
+            CardRegistry registry = new LocalCardRegistry();
+            CardAuthService authService = new CardAuthService(cardService, registry);
+            MainFrame frame = new MainFrame(cardService, registry, authService);
             frame.setVisible(true);
         });
     }

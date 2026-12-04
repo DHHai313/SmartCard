@@ -4,8 +4,11 @@ import com.hospital.app.card.CardException;
 import com.hospital.app.model.BloodType;
 import com.hospital.app.model.Gender;
 import com.hospital.app.model.PatientProfile;
+import com.hospital.app.service.CardRegistry;
+import com.hospital.app.service.DemoSeeder;
 import com.hospital.app.service.PatientCardService;
 import com.hospital.app.ui.component.AvatarPanel;
+import com.hospital.app.ui.dialog.ProgressDialog;
 import net.miginfocom.swing.MigLayout;
 
 import javax.swing.BorderFactory;
@@ -16,8 +19,8 @@ import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
-import javax.swing.JScrollPane;
 import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import java.awt.Color;
 import java.awt.Font;
@@ -30,6 +33,7 @@ public class IssueCardPanel extends JPanel {
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
     private final PatientCardService cardService;
+    private final CardRegistry registry;
     private final Runnable onStatusChanged;
 
     private final AvatarPanel avatarPanel = new AvatarPanel();
@@ -46,24 +50,25 @@ public class IssueCardPanel extends JPanel {
     private final JCheckBox allowDoctorCheck = new JCheckBox("Cho phép bác sĩ xem hồ sơ y tế trên thẻ", true);
     private final JCheckBox allowCrossCheck = new JCheckBox("Cho phép xem lịch sử khám liên viện", true);
 
-    private final JPasswordField adminPinField = new JPasswordField("999999");
+    private final JPasswordField adminPinField = new JPasswordField(DemoSeeder.DEMO_ADMIN_PIN);
     private final JPasswordField userPinField = new JPasswordField();
     private final JPasswordField confirmUserPinField = new JPasswordField();
 
     private final JButton fillSampleBtn = new JButton("Điền dữ liệu mẫu");
-    private final JButton issueBtn = new JButton("Phát hành thẻ");
+    private final JButton issueBtn = new JButton("Phát hành thẻ (AES + RSA)");
     private final JLabel feedbackLabel = new JLabel(" ");
 
-    public IssueCardPanel(PatientCardService cardService, Runnable onStatusChanged) {
+    public IssueCardPanel(PatientCardService cardService, CardRegistry registry, Runnable onStatusChanged) {
         this.cardService = cardService;
+        this.registry = registry;
         this.onStatusChanged = onStatusChanged;
 
         setLayout(new MigLayout("insets 16, fill", "[grow]", "[][grow]"));
         setOpaque(false);
 
-        JLabel header = new JLabel("Phát hành thẻ bệnh nhân mới");
+        JLabel header = new JLabel("Phát hành thẻ bệnh nhân mới (GĐ2: AES-128 & RSA-2048)");
         header.setFont(header.getFont().deriveFont(Font.BOLD, 18f));
-        JLabel sub = new JLabel("Thiết lập PIN Admin, PIN chủ thẻ, ghi hồ sơ cốt lõi và ảnh đại diện (≤ 6 KB) lên thẻ trắng.");
+        JLabel sub = new JLabel("Thiết lập PIN, sinh cặp khóa RSA-2048 trên thẻ, đăng ký khóa công khai và ghi hồ sơ + ảnh mã hóa AES-128-CBC.");
         sub.setForeground(new Color(100, 116, 139));
 
         JPanel headPanel = new JPanel(new MigLayout("insets 0, fillx", "[grow][]8[]"));
@@ -148,20 +153,22 @@ public class IssueCardPanel extends JPanel {
     }
 
     private void fillSampleData() {
-        codeField.setText("BN-2026-000123");
-        nameField.setText("Nguyễn Thị Minh Anh");
-        dobField.setText("15/08/1999");
-        genderBox.setSelectedItem(Gender.FEMALE);
-        bloodBox.setSelectedItem(BloodType.O_POS);
-        insuranceField.setText("DN4012345678901");
-        phoneField.setText("0912345678");
-        allergiesField.setText("Penicillin, Hải sản");
-        chronicField.setText("Viêm mũi dị ứng");
-        addressField.setText("123 Nguyễn Trãi, Thanh Xuân, Hà Nội");
-        adminPinField.setText("999999");
-        userPinField.setText("123456");
-        confirmUserPinField.setText("123456");
-        feedbackLabel.setText("Đã điền hồ sơ mẫu (PIN Admin: 999999, PIN BN: 123456). Bạn có thể chọn thêm ảnh đại diện.");
+        PatientProfile s = DemoSeeder.createSampleProfile();
+        codeField.setText(s.getPatientCode());
+        nameField.setText(s.getFullName());
+        dobField.setText(s.getBirthDate().format(DATE_FMT));
+        genderBox.setSelectedItem(s.getGender());
+        bloodBox.setSelectedItem(s.getBloodType());
+        insuranceField.setText(s.getInsuranceNumber());
+        phoneField.setText(s.getPhone());
+        allergiesField.setText(s.getAllergies());
+        chronicField.setText(s.getChronicConditions());
+        addressField.setText(s.getAddress());
+        avatarPanel.setPhotoBytes(DemoSeeder.createSampleAvatarJpeg());
+        adminPinField.setText(DemoSeeder.DEMO_ADMIN_PIN);
+        userPinField.setText(DemoSeeder.DEMO_USER_PIN);
+        confirmUserPinField.setText(DemoSeeder.DEMO_USER_PIN);
+        feedbackLabel.setText("Đã điền hồ sơ + ảnh mẫu (PIN Admin: 999999, PIN BN: 123456). Nhấn \"Phát hành thẻ\" khi thẻ đang BLANK.");
         feedbackLabel.setForeground(new Color(37, 99, 235));
     }
 
@@ -213,37 +220,45 @@ public class IssueCardPanel extends JPanel {
         byte[] photo = avatarPanel.getPhotoBytes();
 
         issueBtn.setEnabled(false);
-        feedbackLabel.setText("Đang phát hành thẻ và ghi dữ liệu lên thẻ...");
-        feedbackLabel.setForeground(new Color(37, 99, 235));
+        ProgressDialog progress = new ProgressDialog(
+                SwingUtilities.getWindowAncestor(this),
+                "Đang phát hành thẻ Smart Card",
+                "Đang khởi tạo thẻ và sinh cặp khóa RSA-2048...");
 
-        new SwingWorker<Void, Void>() {
+        SwingWorker<Long, Void> worker = new SwingWorker<>() {
             @Override
-            protected Void doInBackground() {
-                cardService.issueCard(adminPin, userPin, profile, photo);
-                return null;
+            protected Long doInBackground() {
+                return cardService.issueCardWithRsa(
+                        adminPin, userPin, profile, photo, registry, progress::updateMessage);
             }
 
             @Override
             protected void done() {
+                progress.dispose();
                 issueBtn.setEnabled(true);
                 try {
-                    get();
-                    feedbackLabel.setText("Phát hành thẻ thành công! Hồ sơ" + (photo != null ? " và ảnh đại diện" : "") + " đã được lưu lên thẻ.");
+                    long genMs = get();
+                    String msg = "Phát hành thẻ thành công! Sinh khóa RSA-2048 mất " + genMs
+                            + " ms; hồ sơ" + (photo != null ? " và ảnh đại diện" : "") + " đã được mã hóa AES-128-CBC trên thẻ.";
+                    feedbackLabel.setText(msg);
                     feedbackLabel.setForeground(new Color(22, 128, 61));
                     userPinField.setText("");
                     confirmUserPinField.setText("");
                     onStatusChanged.run();
-                    JOptionPane.showMessageDialog(IssueCardPanel.this,
-                            "Phát hành thẻ thành công cho bệnh nhân " + profile.getFullName() + " (" + profile.getPatientCode() + ").",
-                            "Thành công", JOptionPane.INFORMATION_MESSAGE);
+                    JOptionPane.showMessageDialog(IssueCardPanel.this, msg, "Thành công", JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception ex) {
                     Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
-                    String msg = (cause instanceof CardException) ? cause.getMessage() : "Lỗi phát hành thẻ: " + cause.getMessage();
+                    String msg = (cause instanceof CardException)
+                            ? cause.getMessage()
+                            : "Lỗi phát hành thẻ: " + cause.getMessage();
                     showError(msg);
                     onStatusChanged.run();
                 }
             }
-        }.execute();
+        };
+
+        worker.execute();
+        progress.setVisible(true);
     }
 
     private void showError(String msg) {

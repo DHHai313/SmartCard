@@ -7,6 +7,7 @@ import com.hospital.app.model.CardStatus;
 import com.hospital.app.model.Gender;
 import com.hospital.app.model.PatientProfile;
 import com.hospital.app.model.Role;
+import com.hospital.app.service.CardAuthService;
 import com.hospital.app.service.PatientCardService;
 import com.hospital.app.ui.component.AvatarPanel;
 import com.hospital.app.ui.dialog.PinDialog;
@@ -19,7 +20,6 @@ import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
-import javax.swing.JScrollPane;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
@@ -34,6 +34,7 @@ public class ProfilePanel extends JPanel {
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
     private final PatientCardService cardService;
+    private final CardAuthService authService;
     private final Runnable onStatusChanged;
 
     private Role currentRole = Role.PATIENT;
@@ -53,19 +54,21 @@ public class ProfilePanel extends JPanel {
     private final JCheckBox allowDoctorCheck = new JCheckBox("Cho phép bác sĩ xem hồ sơ y tế");
     private final JCheckBox allowCrossCheck = new JCheckBox("Cho phép xem lịch sử khám liên viện");
 
+    private final JLabel authBannerLabel = new JLabel(" ");
     private final JLabel allergyAlertLabel = new JLabel(" ");
-    private final JLabel statusMsgLabel = new JLabel("Nhấn \"Đọc hồ sơ từ thẻ\" để nhập mã PIN và tải dữ liệu từ thẻ.");
-    private final JButton loadBtn = new JButton("Nhập PIN & Đọc thẻ");
+    private final JLabel statusMsgLabel = new JLabel("Nhấn \"Xác thực RSA & Đọc thẻ\" để kiểm tra thẻ chính hãng, nhập PIN và giải mã hồ sơ AES.");
+    private final JButton loadBtn = new JButton("Xác thực & Đọc thẻ");
     private final JButton saveBtn = new JButton("Lưu thay đổi lên thẻ");
 
-    public ProfilePanel(PatientCardService cardService, Runnable onStatusChanged) {
+    public ProfilePanel(PatientCardService cardService, CardAuthService authService, Runnable onStatusChanged) {
         this.cardService = cardService;
+        this.authService = authService;
         this.onStatusChanged = onStatusChanged;
 
-        setLayout(new MigLayout("insets 16, fill", "[grow]", "[][][grow]"));
+        setLayout(new MigLayout("insets 16, fill", "[grow]", "[][][][grow]"));
         setOpaque(false);
 
-        JLabel title = new JLabel("Hồ sơ bệnh nhân trên thẻ Smart Card");
+        JLabel title = new JLabel("Hồ sơ bệnh nhân trên thẻ Smart Card (AES-128-CBC)");
         title.setFont(title.getFont().deriveFont(Font.BOLD, 18f));
         JPanel top = new JPanel(new MigLayout("insets 0, fillx", "[grow][]8[]"));
         top.setOpaque(false);
@@ -76,6 +79,12 @@ public class ProfilePanel extends JPanel {
         top.add(loadBtn, "h 32!");
         top.add(saveBtn, "h 32!");
         add(top, "growx, wrap, gapbottom 6");
+
+        authBannerLabel.setOpaque(true);
+        authBannerLabel.setVisible(false);
+        authBannerLabel.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        authBannerLabel.setFont(authBannerLabel.getFont().deriveFont(Font.BOLD, 12.5f));
+        add(authBannerLabel, "growx, hidemode 3, wrap, gapbottom 6");
 
         allergyAlertLabel.setOpaque(true);
         allergyAlertLabel.setVisible(false);
@@ -133,7 +142,7 @@ public class ProfilePanel extends JPanel {
 
         add(card, "growx, aligny top");
 
-        loadBtn.addActionListener(e -> loadProfileWithPinCheck());
+        loadBtn.addActionListener(e -> loadProfileWithAuthAndPin());
         saveBtn.addActionListener(e -> saveProfile());
 
         applyRolePermissions(Role.PATIENT);
@@ -167,28 +176,48 @@ public class ProfilePanel extends JPanel {
         saveBtn.setVisible(canEditAny);
     }
 
-    public void loadProfileWithPinCheck() {
+    public void loadProfileWithAuthAndPin() {
         loadBtn.setEnabled(false);
-        statusMsgLabel.setText("Đang kiểm tra trạng thái thẻ...");
+        statusMsgLabel.setText("Đang xác thực thẻ bằng RSA-2048 challenge-response...");
         statusMsgLabel.setForeground(new Color(37, 99, 235));
 
-        new SwingWorker<CardStatus, Void>() {
+        new SwingWorker<PreCheckResult, Void>() {
             @Override
-            protected CardStatus doInBackground() {
-                return cardService.getStatus();
+            protected PreCheckResult doInBackground() {
+                CardStatus status = cardService.getStatus();
+                CardAuthService.AuthResult auth = authService.authenticateConnectedCard();
+                return new PreCheckResult(status, auth);
             }
 
             @Override
             protected void done() {
                 try {
-                    CardStatus st = get();
+                    PreCheckResult res = get();
+                    CardStatus st = res.status;
+                    CardAuthService.AuthResult auth = res.auth;
+                    updateAuthBanner(auth);
+
                     if (st.state() == CardState.BLANK) {
                         loadBtn.setEnabled(true);
                         statusMsgLabel.setText("Thẻ hiện đang trắng (chưa phát hành).");
                         statusMsgLabel.setForeground(new Color(180, 83, 9));
                         clearForm();
+                        onStatusChanged.run();
                         return;
                     }
+
+                    if (!auth.isValid() && st.state() == CardState.ACTIVE) {
+                        loadBtn.setEnabled(true);
+                        clearForm();
+                        statusMsgLabel.setText("Từ chối đọc hồ sơ: " + auth.message());
+                        statusMsgLabel.setForeground(new Color(185, 28, 28));
+                        onStatusChanged.run();
+                        JOptionPane.showMessageDialog(ProfilePanel.this,
+                                auth.message() + "\nHệ thống không cho phép đọc dữ liệu từ thẻ chưa được xác thực RSA.",
+                                "Cảnh báo xác thực thẻ", JOptionPane.WARNING_MESSAGE);
+                        return;
+                    }
+
                     if (!st.pinValidated()) {
                         PinDialog dialog = new PinDialog(SwingUtilities.getWindowAncestor(ProfilePanel.this), cardService, st);
                         dialog.setVisible(true);
@@ -204,15 +233,32 @@ public class ProfilePanel extends JPanel {
                 } catch (Exception ex) {
                     loadBtn.setEnabled(true);
                     Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
-                    statusMsgLabel.setText("Lỗi đọc trạng thái thẻ: " + cause.getMessage());
+                    statusMsgLabel.setText("Lỗi xác thực/đọc thẻ: " + cause.getMessage());
                     statusMsgLabel.setForeground(new Color(185, 28, 28));
                 }
             }
         }.execute();
     }
 
+    private void updateAuthBanner(CardAuthService.AuthResult auth) {
+        if (auth == null || auth.state() == CardAuthService.AuthState.BLANK) {
+            authBannerLabel.setVisible(false);
+        } else if (auth.isValid()) {
+            authBannerLabel.setBackground(new Color(220, 252, 231));
+            authBannerLabel.setForeground(new Color(22, 101, 52));
+            authBannerLabel.setText("[OK] Xác thực thẻ RSA-2048 thành công — " + auth.message());
+            authBannerLabel.setVisible(true);
+        } else {
+            authBannerLabel.setBackground(new Color(254, 226, 226));
+            authBannerLabel.setForeground(new Color(185, 28, 28));
+            authBannerLabel.setText("[!] " + auth.message());
+            authBannerLabel.setVisible(true);
+        }
+        revalidate();
+    }
+
     private void readProfileAndPhotoFromCard() {
-        statusMsgLabel.setText("Đang đọc hồ sơ và ảnh đại diện từ thẻ...");
+        statusMsgLabel.setText("Đang giải mã AES-128-CBC hồ sơ và ảnh đại diện từ thẻ...");
         new SwingWorker<ProfileBundle, Void>() {
             @Override
             protected ProfileBundle doInBackground() {
@@ -234,7 +280,7 @@ public class ProfilePanel extends JPanel {
                     }
                     populateForm(bundle.profile, bundle.photo);
                     photoDirty = false;
-                    statusMsgLabel.setText("Đã đọc hồ sơ thành công từ thẻ Smart Card.");
+                    statusMsgLabel.setText("Đã giải mã và đọc hồ sơ thành công từ thẻ Smart Card.");
                     statusMsgLabel.setForeground(new Color(22, 128, 61));
                     onStatusChanged.run();
                 } catch (Exception ex) {
@@ -276,7 +322,7 @@ public class ProfilePanel extends JPanel {
         byte[] photo = photoDirty ? avatarPanel.getPhotoBytes() : null;
 
         saveBtn.setEnabled(false);
-        statusMsgLabel.setText("Đang ghi cập nhật lên thẻ...");
+        statusMsgLabel.setText("Đang mã hóa AES-128-CBC (IV ngẫu nhiên mới) và ghi lên thẻ...");
         statusMsgLabel.setForeground(new Color(37, 99, 235));
 
         new SwingWorker<Void, Void>() {
@@ -296,7 +342,7 @@ public class ProfilePanel extends JPanel {
                     get();
                     photoDirty = false;
                     updateAllergyBanner(p.getAllergies());
-                    statusMsgLabel.setText("Đã lưu hồ sơ cập nhật lên thẻ thành công.");
+                    statusMsgLabel.setText("Đã mã hóa và lưu hồ sơ cập nhật lên thẻ thành công.");
                     statusMsgLabel.setForeground(new Color(22, 128, 61));
                     onStatusChanged.run();
                 } catch (Exception ex) {
@@ -346,6 +392,9 @@ public class ProfilePanel extends JPanel {
             allergyAlertLabel.setVisible(false);
         }
         revalidate();
+    }
+
+    private record PreCheckResult(CardStatus status, CardAuthService.AuthResult auth) {
     }
 
     private record ProfileBundle(PatientProfile profile, byte[] photo) {
