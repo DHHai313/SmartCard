@@ -154,24 +154,24 @@ public class ProfilePanel extends JPanel {
     }
 
     private void applyRolePermissions(Role role) {
-        boolean staffOrAdmin = (role == Role.STAFF || role == Role.ADMIN);
+        boolean staff = (role == Role.STAFF);
         boolean patient = (role == Role.PATIENT);
-        boolean canEditAny = staffOrAdmin || patient;
+        boolean canEditAny = staff || patient;
 
-        codeField.setEditable(staffOrAdmin);
-        nameField.setEditable(staffOrAdmin);
-        dobField.setEditable(staffOrAdmin);
-        genderBox.setEnabled(staffOrAdmin);
-        bloodBox.setEnabled(staffOrAdmin);
-        insuranceField.setEditable(staffOrAdmin);
-        allergiesField.setEditable(staffOrAdmin);
-        chronicField.setEditable(staffOrAdmin);
+        codeField.setEditable(staff);
+        nameField.setEditable(staff);
+        dobField.setEditable(staff);
+        genderBox.setEnabled(staff);
+        bloodBox.setEnabled(staff);
+        insuranceField.setEditable(staff);
+        allergiesField.setEditable(staff);
+        chronicField.setEditable(staff);
 
         phoneField.setEditable(canEditAny);
         addressField.setEditable(canEditAny);
         avatarPanel.setEditable(canEditAny);
-        allowDoctorCheck.setEnabled(patient || role == Role.ADMIN);
-        allowCrossCheck.setEnabled(patient || role == Role.ADMIN);
+        allowDoctorCheck.setEnabled(patient);
+        allowCrossCheck.setEnabled(patient);
 
         saveBtn.setVisible(canEditAny);
     }
@@ -369,6 +369,26 @@ public class ProfilePanel extends JPanel {
         allowCrossCheck.setSelected(p.isAllowCrossHospital());
         avatarPanel.setPhotoBytes(photo);
         updateAllergyBanner(p.getAllergies());
+    }
+
+    public void syncWithCardStatus(CardStatus status, CardAuthService.AuthResult auth) {
+        updateAuthBanner(auth);
+        if (status.state() == CardState.BLANK
+                || status.state() == CardState.LOCKED
+                || !status.pinValidated()
+                || (auth != null && !auth.isValid())) {
+            clearForm();
+            if (status.state() == CardState.BLANK) {
+                statusMsgLabel.setText("Thẻ hiện đang trắng (chưa phát hành).");
+                statusMsgLabel.setForeground(new Color(180, 83, 9));
+            } else if (status.state() == CardState.LOCKED) {
+                statusMsgLabel.setText("Thẻ đang bị khóa. Vui lòng liên hệ Quản trị viên (Admin) để mở khóa.");
+                statusMsgLabel.setForeground(new Color(185, 28, 28));
+            } else if (!status.pinValidated()) {
+                statusMsgLabel.setText("Chưa xác thực PIN. Nhấn \"Xác thực & Đọc thẻ\" để nhập mã PIN và giải mã hồ sơ.");
+                statusMsgLabel.setForeground(new Color(71, 85, 105));
+            }
+        }
     }
 
     private void clearForm() {

@@ -75,6 +75,10 @@ public class ChangePinPanel extends JPanel {
             setError("Mã PIN mới phải gồm 4 đến 8 chữ số.");
             return;
         }
+        if (newPin.equals(oldPin)) {
+            setError("Mã PIN mới phải khác mã PIN hiện tại.");
+            return;
+        }
         if (!newPin.equals(confirm)) {
             setError("Xác nhận PIN mới không trùng khớp.");
             return;

@@ -4,11 +4,11 @@
 
 | Chức năng | Quản trị viên (Admin) | Nhân viên tiếp nhận | Bác sĩ | Bệnh nhân |
 | --- | :---: | :---: | :---: | :---: |
-| Phát hành, cấp lại thẻ | ✔ | ✔ | | |
+| Phát hành, cấp lại thẻ | | ✔ | | |
 | Khóa, mở khóa, thu hồi thẻ | ✔ | | | |
 | Đổi mã PIN chủ thẻ | | | | ✔ |
-| Ghi/sửa hồ sơ và ảnh lên thẻ | ✔ | ✔ | | ✔ (SĐT, địa chỉ, ảnh, quyền) |
-| Xem hồ sơ trên thẻ (cần PIN) | ✔ | ✔ | ✔ (khi được cho phép) | ✔ |
+| Ghi/sửa hồ sơ và ảnh lên thẻ | | ✔ | | ✔ (SĐT, địa chỉ, ảnh, quyền) |
+| Xem hồ sơ trên thẻ (cần PIN) | | ✔ | ✔ (khi được cho phép) | ✔ |
 | Khám bệnh, kê đơn, cảnh báo dị ứng | | | ✔ | |
 | Xem lịch sử khám liên viện | | | ✔ (khi được cho phép) | ✔ |
 | Nạp tiền, thanh toán viện phí (Ví) | | ✔ | | ✔ |

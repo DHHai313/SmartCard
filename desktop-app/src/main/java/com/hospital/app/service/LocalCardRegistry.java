@@ -10,12 +10,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.KeyFactory;
+import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.RSAPublicKeySpec;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -91,6 +94,16 @@ public class LocalCardRegistry implements CardRegistry {
     }
 
     @Override
+    public synchronized void delete(String patientCode) {
+        if (patientCode == null) {
+            return;
+        }
+        if (records.remove(patientCode.trim()) != null) {
+            save();
+        }
+    }
+
+    @Override
     public synchronized Optional<Entry> findByPublicKey(PublicKey key) {
         if (!(key instanceof RSAPublicKey target)) {
             return Optional.empty();
@@ -115,6 +128,36 @@ public class LocalCardRegistry implements CardRegistry {
         return Optional.ofNullable(fallbackRevoked);
     }
 
+    @Override
+    public synchronized List<Summary> listAll() {
+        List<Summary> list = new ArrayList<>(records.size());
+        for (StoredRecord rec : records.values()) {
+            list.add(new Summary(
+                    rec.patientCode,
+                    "ACTIVE".equals(rec.status),
+                    computeFingerprint(rec),
+                    rec.updatedAt == null ? "" : rec.updatedAt));
+        }
+        return list;
+    }
+
+    private static String computeFingerprint(StoredRecord rec) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            md.update(Base64.getDecoder().decode(rec.modulusBase64));
+            md.update(Base64.getDecoder().decode(rec.exponentBase64));
+            byte[] hash = md.digest();
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 8; i++) {
+                if (i > 0) sb.append(':');
+                sb.append(String.format("%02X", hash[i] & 0xFF));
+            }
+            return sb.toString();
+        } catch (Exception ex) {
+            return "—";
+        }
+    }
+
     private void loadSafely() {
         records.clear();
         if (!Files.exists(storagePath)) {
@@ -133,7 +176,6 @@ public class LocalCardRegistry implements CardRegistry {
                 }
             }
         } catch (Exception ex) {
-            // File JSON hỏng: sao lưu file hỏng và khởi động sạch, không làm sập ứng dụng
             try {
                 Path backup = storagePath.resolveSibling(storagePath.getFileName() + ".corrupt");
                 Files.move(storagePath, backup, StandardCopyOption.REPLACE_EXISTING);

@@ -81,4 +81,55 @@ class CardAuthServiceTest {
         cardService.wipeCard(DemoSeeder.DEMO_ADMIN_PIN);
         assertEquals(CardState.BLANK, cardService.getStatus().state());
     }
+
+    @Test
+    void multiVirtualCardTrayPreservesMultipleIssuedCardsAndListsRegistry() {
+        LocalCardRegistry registry = new LocalCardRegistry(tempDir.resolve("multi-reg.json"));
+        SimulatorTransport transport = new SimulatorTransport();
+        PatientCardService cardService = new PatientCardService(transport);
+        CardAuthService authService = new CardAuthService(cardService, registry);
+        cardService.connect();
+
+        // Phát hành Thẻ #1: BN-001
+        PatientProfile p1 = new PatientProfile();
+        p1.setPatientCode("BN-2026-0001");
+        p1.setFullName("Nguyễn Văn A");
+        cardService.issueCardWithRsa("999999", "111111", p1, null, registry, null);
+
+        // Lắp thẻ trắng mới (Thẻ #2) và phát hành BN-002
+        cardService.resetSimulatedBlankCard();
+        PatientProfile p2 = new PatientProfile();
+        p2.setPatientCode("BN-2026-0002");
+        p2.setFullName("Trần Thị B");
+        cardService.issueCardWithRsa("999999", "222222", p2, null, registry, null);
+
+        assertEquals(2, cardService.listSimulatedCards().size());
+        assertEquals(2, registry.listAll().size());
+
+        // Cắm lại Thẻ #1 -> xác thực RSA đúng BN-001, nhập PIN 111111 đọc đúng Nguyễn Văn A
+        cardService.selectSimulatedCard(0);
+        CardAuthService.AuthResult auth1 = authService.authenticateConnectedCard();
+        assertTrue(auth1.isValid());
+        assertEquals("BN-2026-0001", auth1.patientCode());
+        cardService.verifyPin("111111");
+        assertEquals("Nguyễn Văn A", cardService.readProfile().getFullName());
+
+        // Cắm lại Thẻ #2 -> xác thực RSA đúng BN-002, nhập PIN 222222 đọc đúng Trần Thị B
+        cardService.selectSimulatedCard(1);
+        CardAuthService.AuthResult auth2 = authService.authenticateConnectedCard();
+        assertTrue(auth2.isValid());
+        assertEquals("BN-2026-0002", auth2.patientCode());
+        cardService.verifyPin("222222");
+        assertEquals("Trần Thị B", cardService.readProfile().getFullName());
+
+        // Admin xóa Thẻ #1 khỏi khay Simulator -> còn lại 1 thẻ (BN-002)
+        cardService.removeSimulatedCard(0);
+        assertEquals(1, cardService.listSimulatedCards().size());
+        assertEquals("BN-2026-0002", authService.authenticateConnectedCard().patientCode());
+
+        // Xóa nốt thẻ cuối -> tự thay bằng thẻ trắng BLANK
+        cardService.removeSimulatedCard(0);
+        assertEquals(1, cardService.listSimulatedCards().size());
+        assertEquals(CardState.BLANK, cardService.getStatus().state());
+    }
 }

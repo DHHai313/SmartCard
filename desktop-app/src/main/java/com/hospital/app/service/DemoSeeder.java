@@ -94,6 +94,7 @@ public final class DemoSeeder {
         foreign.setPatientCode("BN-FAKE-999999");
         foreign.setFullName("Thẻ Chưa Đăng Ký");
         cardService.issueCardWithRsa(DEMO_ADMIN_PIN, DEMO_USER_PIN, foreign, null, null, null);
+        cardService.renameActiveSimulatedCard("Thẻ lạ / chưa đăng ký (RSA giả)");
         cardService.reinsertSimulatedCard();
     }
 }

@@ -2,6 +2,8 @@ package com.hospital.app.ui.panel;
 
 import com.hospital.app.card.CardException;
 import com.hospital.app.model.BloodType;
+import com.hospital.app.model.CardState;
+import com.hospital.app.model.CardStatus;
 import com.hospital.app.model.Gender;
 import com.hospital.app.model.PatientProfile;
 import com.hospital.app.service.CardRegistry;
@@ -54,6 +56,7 @@ public class IssueCardPanel extends JPanel {
     private final JPasswordField userPinField = new JPasswordField();
     private final JPasswordField confirmUserPinField = new JPasswordField();
 
+    private final JButton blankCardBtn = new JButton("Lắp thẻ trắng (BLANK)");
     private final JButton fillSampleBtn = new JButton("Điền dữ liệu mẫu");
     private final JButton issueBtn = new JButton("Phát hành thẻ (AES + RSA)");
     private final JLabel feedbackLabel = new JLabel(" ");
@@ -71,7 +74,7 @@ public class IssueCardPanel extends JPanel {
         JLabel sub = new JLabel("Thiết lập PIN, sinh cặp khóa RSA-2048 trên thẻ, đăng ký khóa công khai và ghi hồ sơ + ảnh mã hóa AES-128-CBC.");
         sub.setForeground(new Color(100, 116, 139));
 
-        JPanel headPanel = new JPanel(new MigLayout("insets 0, fillx", "[grow][]8[]"));
+        JPanel headPanel = new JPanel(new MigLayout("insets 0, fillx", "[grow][]6[]6[]"));
         headPanel.setOpaque(false);
         JPanel titleCol = new JPanel(new MigLayout("insets 0, wrap 1", "[grow]"));
         titleCol.setOpaque(false);
@@ -81,8 +84,11 @@ public class IssueCardPanel extends JPanel {
         issueBtn.setBackground(new Color(15, 98, 254));
         issueBtn.setForeground(Color.WHITE);
         issueBtn.setFont(issueBtn.getFont().deriveFont(Font.BOLD, 13f));
+        blankCardBtn.setToolTipText("Lắp một thẻ trắng (BLANK) mới trên Simulator trước khi phát hành");
+        blankCardBtn.setVisible(cardService.isSimulatorMode());
 
         headPanel.add(titleCol, "growx");
+        headPanel.add(blankCardBtn, "aligny center, hidemode 3");
         headPanel.add(fillSampleBtn, "aligny center");
         headPanel.add(issueBtn, "aligny center, h 34!");
         add(headPanel, "growx, wrap, gapbottom 8");
@@ -148,8 +154,56 @@ public class IssueCardPanel extends JPanel {
 
         add(card, "growx, aligny top");
 
+        blankCardBtn.addActionListener(e -> insertBlankCard());
         fillSampleBtn.addActionListener(e -> fillSampleData());
         issueBtn.addActionListener(e -> performIssue());
+    }
+
+    private void insertBlankCard() {
+        blankCardBtn.setEnabled(false);
+        feedbackLabel.setText("Đang lắp thẻ trắng (BLANK) mới trên Simulator...");
+        feedbackLabel.setForeground(new Color(37, 99, 235));
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() {
+                cardService.resetSimulatedBlankCard();
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                blankCardBtn.setEnabled(true);
+                try {
+                    get();
+                    clearForm();
+                    feedbackLabel.setText("Đã lắp thẻ trắng (BLANK) mới! Bạn có thể nhập hồ sơ mới và bấm \"Phát hành thẻ (AES + RSA)\".");
+                    feedbackLabel.setForeground(new Color(22, 128, 61));
+                    onStatusChanged.run();
+                } catch (Exception ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    showError("Không thể lắp thẻ trắng: " + cause.getMessage());
+                }
+            }
+        }.execute();
+    }
+
+    private void clearForm() {
+        codeField.setText("");
+        nameField.setText("");
+        dobField.setText("");
+        genderBox.setSelectedItem(Gender.MALE);
+        bloodBox.setSelectedItem(BloodType.UNKNOWN);
+        insuranceField.setText("");
+        phoneField.setText("");
+        allergiesField.setText("");
+        chronicField.setText("");
+        addressField.setText("");
+        allowDoctorCheck.setSelected(true);
+        allowCrossCheck.setSelected(true);
+        avatarPanel.clear();
+        adminPinField.setText(DemoSeeder.DEMO_ADMIN_PIN);
+        userPinField.setText("");
+        confirmUserPinField.setText("");
     }
 
     private void fillSampleData() {
@@ -220,6 +274,59 @@ public class IssueCardPanel extends JPanel {
         byte[] photo = avatarPanel.getPhotoBytes();
 
         issueBtn.setEnabled(false);
+        feedbackLabel.setText("Đang kiểm tra trạng thái thẻ...");
+        feedbackLabel.setForeground(new Color(37, 99, 235));
+
+        new SwingWorker<CardStatus, Void>() {
+            @Override
+            protected CardStatus doInBackground() {
+                return cardService.getStatus();
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    CardStatus status = get();
+                    boolean resetToBlankFirst = false;
+                    if (status.state() != CardState.BLANK) {
+                        if (cardService.isSimulatorMode()) {
+                            int choice = JOptionPane.showConfirmDialog(
+                                    IssueCardPanel.this,
+                                    "Thẻ đang cắm trên Simulator đã được phát hành (trạng thái " + status.state().name() + ").\n"
+                                            + "Theo hợp đồng thẻ (SW 6985), chỉ có thể phát hành lên thẻ trắng (BLANK).\n\n"
+                                            + "Bạn có muốn tự động lắp một thẻ trắng (BLANK) mới và phát hành hồ sơ này ngay không?",
+                                    "Thẻ hiện tại không phải thẻ trắng",
+                                    JOptionPane.YES_NO_OPTION,
+                                    JOptionPane.QUESTION_MESSAGE);
+                            if (choice != JOptionPane.YES_OPTION) {
+                                issueBtn.setEnabled(true);
+                                showError("Đã hủy. Hãy bấm \"Lắp thẻ trắng (BLANK)\" hoặc dùng Admin thu hồi (WIPE) trước khi phát hành.");
+                                return;
+                            }
+                            resetToBlankFirst = true;
+                        } else {
+                            issueBtn.setEnabled(true);
+                            showError("Thẻ hiện tại đang ở trạng thái " + status.state().name()
+                                    + ". Vui lòng lắp thẻ trắng (BLANK) hoặc dùng Admin thu hồi (WIPE) trước khi phát hành.");
+                            return;
+                        }
+                    }
+                    executeIssueWorker(adminPin, userPin, profile, photo, resetToBlankFirst);
+                } catch (Exception ex) {
+                    issueBtn.setEnabled(true);
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    showError("Không đọc được trạng thái thẻ: " + cause.getMessage());
+                }
+            }
+        }.execute();
+    }
+
+    private void executeIssueWorker(
+            String adminPin,
+            String userPin,
+            PatientProfile profile,
+            byte[] photo,
+            boolean resetToBlankFirst) {
         ProgressDialog progress = new ProgressDialog(
                 SwingUtilities.getWindowAncestor(this),
                 "Đang phát hành thẻ Smart Card",
@@ -228,6 +335,10 @@ public class IssueCardPanel extends JPanel {
         SwingWorker<Long, Void> worker = new SwingWorker<>() {
             @Override
             protected Long doInBackground() {
+                if (resetToBlankFirst) {
+                    progress.updateMessage("Đang lắp thẻ trắng (BLANK) mới trên Simulator...");
+                    cardService.resetSimulatedBlankCard();
+                }
                 return cardService.issueCardWithRsa(
                         adminPin, userPin, profile, photo, registry, progress::updateMessage);
             }
@@ -240,10 +351,9 @@ public class IssueCardPanel extends JPanel {
                     long genMs = get();
                     String msg = "Phát hành thẻ thành công! Sinh khóa RSA-2048 mất " + genMs
                             + " ms; hồ sơ" + (photo != null ? " và ảnh đại diện" : "") + " đã được mã hóa AES-128-CBC trên thẻ.";
+                    clearForm();
                     feedbackLabel.setText(msg);
                     feedbackLabel.setForeground(new Color(22, 128, 61));
-                    userPinField.setText("");
-                    confirmUserPinField.setText("");
                     onStatusChanged.run();
                     JOptionPane.showMessageDialog(IssueCardPanel.this, msg, "Thành công", JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception ex) {

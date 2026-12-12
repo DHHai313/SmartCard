@@ -145,6 +145,9 @@ class PatientCardAppletTest {
         // Cần verify lại vì check PIN cũ sai làm mất trạng thái validated
         assertEquals(0x9000, send(INS_VERIFY, 0, 0, ascii("123456")).getSW());
 
+        // PIN mới trùng PIN cũ phải bị từ chối (6A80)
+        assertEquals(0x6A80, send(INS_CHANGE_PIN, 0, 0, packTwoPins("123456", "123456")).getSW());
+
         assertEquals(0x9000, send(INS_CHANGE_PIN, 0, 0, packTwoPins("123456", "222222")).getSW());
 
         deselectAndReselect();

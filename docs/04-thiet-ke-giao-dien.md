@@ -19,9 +19,9 @@
 | Màn hình | Vai trò | Trạng thái GĐ1 | Mô tả chính |
 | --- | --- | --- | --- |
 | Chọn vai trò & Thanh trạng thái thẻ | Tất cả | **Chạy thật** | Đổi vai trò tức thì, cập nhật trạng thái thẻ từ `GET_STATUS` |
-| Phát hành thẻ mới (`IssueCardPanel`) | Nhân viên, Admin | **Chạy thật** | Nhập hồ sơ, chọn & nén ảnh `AvatarPanel`, đặt PIN Admin & PIN BN, gọi `ISSUE_CARD` + `WRITE_FIELD` + `PHOTO_WRITE/COMMIT` |
+| Phát hành thẻ mới (`IssueCardPanel`) | Nhân viên tiếp nhận | **Chạy thật** | Nhập hồ sơ, chọn & nén ảnh `AvatarPanel`, đặt PIN Admin & PIN BN, gọi `ISSUE_CARD` + `GEN_KEYS` + `WRITE_FIELD` + `PHOTO_WRITE/COMMIT` |
 | Hộp thoại nhập PIN (`PinDialog`) | Tất cả | **Chạy thật** | Hiển thị số lần còn lại, báo lỗi thân thiện khi sai hoặc khóa thẻ |
-| Hồ sơ trên thẻ (`ProfilePanel`) | Bệnh nhân, Nhân viên, Bác sĩ, Admin | **Chạy thật** | Yêu cầu PIN nếu chưa xác thực, đọc hồ sơ + ảnh, cảnh báo dị ứng, cho sửa đúng phạm vi từng vai trò |
+| Hồ sơ trên thẻ (`ProfilePanel`) | Bệnh nhân, Nhân viên, Bác sĩ | **Chạy thật** | Xác thực RSA, yêu cầu PIN, đọc hồ sơ + ảnh, cảnh báo dị ứng, cho sửa đúng phạm vi từng vai trò |
 | Đổi mã PIN (`ChangePinPanel`) | Bệnh nhân | **Chạy thật** | Kiểm tra PIN cũ, cập nhật PIN mới 4–8 chữ số |
 | Mở khóa thẻ (`UnblockPinPanel`) | Admin | **Chạy thật** | Dùng PIN Admin khôi phục thẻ `LOCKED` về `ACTIVE` với PIN mới |
 | Cài đặt kết nối (`ConnectionSettingsPanel`) | Admin | **Chạy thật (Sim) / Stub (PC/SC)** | Chọn JCardSim hoặc quét đầu đọc PC/SC, có nút lắp thẻ trắng mới để demo |

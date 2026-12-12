@@ -3,6 +3,7 @@ package com.hospital.app.service;
 import com.hospital.app.card.Apdu;
 import com.hospital.app.card.CardCommException;
 import com.hospital.app.card.CardTransport;
+import com.hospital.app.card.InvalidDataException;
 import com.hospital.app.card.SimulatorTransport;
 import com.hospital.app.card.StatusWord;
 import com.hospital.app.model.CardStatus;
@@ -14,7 +15,9 @@ import com.hospital.app.util.ProfileCodec;
 import java.io.ByteArrayOutputStream;
 import java.security.PublicKey;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -81,6 +84,35 @@ public class PatientCardService {
             sim.insertFreshBlankCard();
         } else {
             throw new CardCommException("Chỉ hỗ trợ tạo thẻ trắng mới ở chế độ Simulator.");
+        }
+    }
+
+    public synchronized List<SimulatorTransport.CardSlotInfo> listSimulatedCards() {
+        if (transport instanceof SimulatorTransport sim) {
+            return sim.listCardSlots();
+        }
+        return Collections.emptyList();
+    }
+
+    public synchronized void selectSimulatedCard(int index) {
+        if (transport instanceof SimulatorTransport sim) {
+            sim.selectCardSlot(index);
+        } else {
+            throw new CardCommException("Chỉ hỗ trợ đổi thẻ ảo ở chế độ Simulator.");
+        }
+    }
+
+    public synchronized void renameActiveSimulatedCard(String label) {
+        if (transport instanceof SimulatorTransport sim) {
+            sim.renameActiveCard(label);
+        }
+    }
+
+    public synchronized void removeSimulatedCard(int index) {
+        if (transport instanceof SimulatorTransport sim) {
+            sim.removeCardSlot(index);
+        } else {
+            throw new CardCommException("Chỉ hỗ trợ xóa thẻ ảo ở chế độ Simulator.");
         }
     }
 
@@ -163,6 +195,10 @@ public class PatientCardService {
             report(progressCallback, "Đang mã hóa và ghi ảnh đại diện lên thẻ...");
             writePhoto(photoJpeg);
         }
+        if (profile != null && !profile.getPatientCode().isBlank()) {
+            String name = profile.getFullName().isBlank() ? "" : " — " + profile.getFullName();
+            renameActiveSimulatedCard(profile.getPatientCode() + name);
+        }
         report(progressCallback, "Hoàn tất phát hành thẻ!");
         return genMs;
     }
@@ -210,6 +246,7 @@ public class PatientCardService {
 
     public synchronized void wipeCard(String adminPin) {
         send(INS_WIPE, 0, 0, ByteUtil.ascii(adminPin));
+        renameActiveSimulatedCard("Thẻ trắng (BLANK)");
     }
 
     public synchronized void verifyPin(String pin) {
@@ -217,6 +254,9 @@ public class PatientCardService {
     }
 
     public synchronized void changePin(String oldPin, String newPin) {
+        if (oldPin != null && oldPin.equals(newPin)) {
+            throw new InvalidDataException(0x6A80, "Mã PIN mới không được trùng với mã PIN hiện tại.");
+        }
         send(INS_CHANGE_PIN, 0, 0, ByteUtil.packTwoPins(oldPin, newPin));
     }
 

@@ -317,6 +317,9 @@ public class PatientCardApplet extends Applet {
         byte[] buf = apdu.getBuffer();
         parseTwoPins(buf, lc);
         checkPinFormat(buf, pos[2], pos[3]);
+        if (pos[1] == pos[3] && Util.arrayCompare(buf, pos[0], buf, pos[2], pos[1]) == 0) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
         if (!userPin.check(buf, pos[0], (byte) pos[1])) {
             sec.lock();
             pinFailed(userPin, true);

@@ -48,6 +48,12 @@ class LocalCardRegistryTest {
         Optional<CardRegistry.Entry> revoked = reg3.findByPublicKey(kp.getPublic());
         assertTrue(revoked.isPresent());
         assertFalse(revoked.get().active());
+
+        // Xóa hẳn bản ghi khỏi sổ
+        reg3.delete("BN-2026-000100");
+        LocalCardRegistry reg4 = new LocalCardRegistry(file);
+        assertTrue(reg4.findByPublicKey(kp.getPublic()).isEmpty());
+        assertEquals(0, reg4.listAll().size());
     }
 
     @Test

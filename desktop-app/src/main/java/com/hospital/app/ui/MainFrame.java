@@ -11,6 +11,7 @@ import com.hospital.app.service.PatientCardService;
 import com.hospital.app.ui.dialog.PinDialog;
 import com.hospital.app.ui.dialog.RawMemoryDialog;
 import com.hospital.app.ui.panel.AdminCardControlPanel;
+import com.hospital.app.ui.panel.CardRegistryPanel;
 import com.hospital.app.ui.panel.ChangePinPanel;
 import com.hospital.app.ui.panel.ConnectionSettingsPanel;
 import com.hospital.app.ui.panel.IssueCardPanel;
@@ -33,6 +34,7 @@ import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -40,6 +42,7 @@ public class MainFrame extends JFrame {
 
     private static final String PAGE_ISSUE = "issue";
     private static final String PAGE_PROFILE = "profile";
+    private static final String PAGE_REGISTRY = "registry";
     private static final String PAGE_CHANGE_PIN = "change_pin";
     private static final String PAGE_ADMIN_CARD = "admin_card";
     private static final String PAGE_SETTINGS = "settings";
@@ -53,6 +56,10 @@ public class MainFrame extends JFrame {
     private final CardAuthService authService;
 
     private final JComboBox<Role> roleCombo = new JComboBox<>(Role.values());
+    private final JLabel cardSlotLabel = new JLabel("Thẻ đang cắm:");
+    private final JComboBox<SimulatorTransport.CardSlotInfo> cardSlotCombo = new JComboBox<>();
+    private boolean updatingCardSlotCombo;
+
     private final JLabel connPill = new JLabel("Đang khởi tạo...");
     private final JLabel authPill = new JLabel("RSA: —");
     private final JLabel statePill = new JLabel("—");
@@ -68,6 +75,7 @@ public class MainFrame extends JFrame {
     private final Map<String, JButton> navButtons = new LinkedHashMap<>();
 
     private final ProfilePanel profilePanel;
+    private final CardRegistryPanel cardRegistryPanel;
 
     public MainFrame(PatientCardService cardService, CardRegistry registry, CardAuthService authService) {
         super("Hệ thống Thẻ Bệnh Nhân Smart Card — Giai đoạn 2 (AES-128 & RSA-2048)");
@@ -89,8 +97,10 @@ public class MainFrame extends JFrame {
 
         contentPanel.setBackground(new Color(244, 246, 249));
         profilePanel = new ProfilePanel(cardService, authService, this::refreshCardStatus);
+        cardRegistryPanel = new CardRegistryPanel(cardService, registry, this::refreshCardStatus);
         contentPanel.add(new IssueCardPanel(cardService, registry, this::refreshCardStatus), PAGE_ISSUE);
         contentPanel.add(profilePanel, PAGE_PROFILE);
+        contentPanel.add(cardRegistryPanel, PAGE_REGISTRY);
         contentPanel.add(new ChangePinPanel(cardService, this::refreshCardStatus), PAGE_CHANGE_PIN);
         contentPanel.add(new AdminCardControlPanel(cardService, authService, registry, this::refreshCardStatus), PAGE_ADMIN_CARD);
         contentPanel.add(new ConnectionSettingsPanel(cardService, registry, this::refreshCardStatus), PAGE_SETTINGS);
@@ -101,6 +111,7 @@ public class MainFrame extends JFrame {
         add(contentPanel, BorderLayout.CENTER);
 
         roleCombo.addActionListener(e -> onRoleSelected((Role) roleCombo.getSelectedItem()));
+        cardSlotCombo.addActionListener(e -> onVirtualCardSelected());
         rawMemBtn.addActionListener(e -> openRawMemoryDialog());
         verifyPinBtn.addActionListener(e -> openPinDialogFromBar());
         refreshBtn.addActionListener(e -> refreshCardStatus());
@@ -159,8 +170,25 @@ public class MainFrame extends JFrame {
         statusBar.add(reinsertBtn);
         statusBar.add(refreshBtn);
 
+        JPanel simTrayBar = new JPanel(new MigLayout("insets 5 16 5 16, fillx", "[]8[320!, fill]12[grow]"));
+        simTrayBar.setBackground(new Color(241, 245, 249));
+        simTrayBar.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(226, 232, 240)));
+        cardSlotLabel.setForeground(new Color(30, 41, 59));
+        cardSlotLabel.setFont(cardSlotLabel.getFont().deriveFont(Font.BOLD, 12f));
+        cardSlotCombo.setToolTipText("Chọn thẻ ảo đang cắm vào đầu đọc Simulator (có thể phát hành nhiều thẻ và đổi qua lại)");
+        JLabel trayHint = new JLabel("Mẹo: Phát hành nhiều bệnh nhân — mỗi thẻ ảo được giữ lại trong khay này để đổi qua lại bất cứ lúc nào.");
+        trayHint.setForeground(new Color(100, 116, 139));
+        trayHint.setFont(trayHint.getFont().deriveFont(11.5f));
+        simTrayBar.add(cardSlotLabel, "hidemode 3");
+        simTrayBar.add(cardSlotCombo, "hidemode 3");
+        simTrayBar.add(trayHint, "growx");
+
+        JPanel bars = new JPanel(new BorderLayout());
+        bars.add(statusBar, BorderLayout.NORTH);
+        bars.add(simTrayBar, BorderLayout.SOUTH);
+
         wrapper.add(topBar, BorderLayout.NORTH);
-        wrapper.add(statusBar, BorderLayout.SOUTH);
+        wrapper.add(bars, BorderLayout.SOUTH);
         return wrapper;
     }
 
@@ -175,6 +203,7 @@ public class MainFrame extends JFrame {
     private void onRoleSelected(Role role) {
         if (role == null) return;
         profilePanel.setRole(role);
+        cardRegistryPanel.setRole(role);
 
         sidebarPanel.removeAll();
         navButtons.clear();
@@ -189,6 +218,7 @@ public class MainFrame extends JFrame {
             case STAFF -> {
                 addNav("Phát hành thẻ mới", PAGE_ISSUE, false);
                 addNav("Hồ sơ trên thẻ", PAGE_PROFILE, false);
+                addNav("Danh sách thẻ đã phát hành", PAGE_REGISTRY, false);
                 addNav("Ví điện tử (Mockup)", PAGE_MOCK_WALLET, true);
                 defaultPage = PAGE_ISSUE;
             }
@@ -207,8 +237,7 @@ public class MainFrame extends JFrame {
             }
             case ADMIN -> {
                 addNav("Quản trị thẻ (Khóa/Mở/Thu hồi)", PAGE_ADMIN_CARD, false);
-                addNav("Phát hành thẻ mới", PAGE_ISSUE, false);
-                addNav("Hồ sơ trên thẻ", PAGE_PROFILE, false);
+                addNav("Danh sách thẻ đã phát hành", PAGE_REGISTRY, false);
                 addNav("Cài đặt kết nối & Demo", PAGE_SETTINGS, false);
                 addNav("Tài khoản & Nhật ký (Mockup)", PAGE_MOCK_ADMIN, true);
                 defaultPage = PAGE_ADMIN_CARD;
@@ -235,12 +264,39 @@ public class MainFrame extends JFrame {
 
     private void showPage(String pageKey) {
         contentLayout.show(contentPanel, pageKey);
+        if (PAGE_REGISTRY.equals(pageKey)) {
+            cardRegistryPanel.reloadData();
+        }
         for (Map.Entry<String, JButton> entry : navButtons.entrySet()) {
             boolean active = entry.getKey().equals(pageKey);
             JButton b = entry.getValue();
             b.setFont(b.getFont().deriveFont(active ? Font.BOLD : Font.PLAIN));
             b.setBackground(active ? new Color(219, 234, 254) : null);
         }
+    }
+
+    private void onVirtualCardSelected() {
+        if (updatingCardSlotCombo) {
+            return;
+        }
+        SimulatorTransport.CardSlotInfo selected = (SimulatorTransport.CardSlotInfo) cardSlotCombo.getSelectedItem();
+        if (selected == null || selected.active()) {
+            return;
+        }
+        cardSlotCombo.setEnabled(false);
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() {
+                cardService.selectSimulatedCard(selected.index());
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                cardSlotCombo.setEnabled(true);
+                refreshCardStatus();
+            }
+        }.execute();
     }
 
     private void connectAndSeedDemoOnStartup() {
@@ -314,6 +370,8 @@ public class MainFrame extends JFrame {
     }
 
     public void refreshCardStatus() {
+        refreshBtn.setEnabled(false);
+        refreshBtn.setText("Đang đọc...");
         new SwingWorker<StatusSnapshot, Void>() {
             @Override
             protected StatusSnapshot doInBackground() {
@@ -322,11 +380,14 @@ public class MainFrame extends JFrame {
                 }
                 CardStatus status = cardService.getStatus();
                 CardAuthService.AuthResult auth = authService.authenticateConnectedCard();
-                return new StatusSnapshot(status, auth);
+                List<SimulatorTransport.CardSlotInfo> slots = cardService.listSimulatedCards();
+                return new StatusSnapshot(status, auth, slots);
             }
 
             @Override
             protected void done() {
+                refreshBtn.setText("Làm mới");
+                refreshBtn.setEnabled(true);
                 try {
                     StatusSnapshot snap = get();
                     if (snap == null) {
@@ -336,10 +397,36 @@ public class MainFrame extends JFrame {
                         statePill.setText("Trạng thái: —");
                         pinPill.setText("PIN: —");
                         rawMemBtn.setVisible(false);
+                        cardSlotLabel.setVisible(false);
+                        cardSlotCombo.setVisible(false);
                         return;
                     }
                     CardStatus st = snap.status;
                     CardAuthService.AuthResult auth = snap.auth;
+                    profilePanel.syncWithCardStatus(st, auth);
+                    cardRegistryPanel.reloadData();
+
+                    boolean simMode = cardService.isSimulatorMode();
+                    cardSlotLabel.setVisible(simMode);
+                    cardSlotCombo.setVisible(simMode);
+                    if (simMode) {
+                        updatingCardSlotCombo = true;
+                        try {
+                            cardSlotCombo.removeAllItems();
+                            SimulatorTransport.CardSlotInfo activeItem = null;
+                            for (SimulatorTransport.CardSlotInfo slot : snap.slots) {
+                                cardSlotCombo.addItem(slot);
+                                if (slot.active()) {
+                                    activeItem = slot;
+                                }
+                            }
+                            if (activeItem != null) {
+                                cardSlotCombo.setSelectedItem(activeItem);
+                            }
+                        } finally {
+                            updatingCardSlotCombo = false;
+                        }
+                    }
 
                     String mode = cardService.isSimulatorMode() ? "Simulator" : "PC/SC";
                     stylePill(connPill, new Color(220, 252, 231), new Color(22, 101, 52));
@@ -403,6 +490,9 @@ public class MainFrame extends JFrame {
         }.execute();
     }
 
-    private record StatusSnapshot(CardStatus status, CardAuthService.AuthResult auth) {
+    private record StatusSnapshot(
+            CardStatus status,
+            CardAuthService.AuthResult auth,
+            List<SimulatorTransport.CardSlotInfo> slots) {
     }
 }
