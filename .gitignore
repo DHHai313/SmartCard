@@ -1,7 +1,9 @@
 target/
+node_modules/
+dist/
+.env
+*.pem
+*.tsbuildinfo
 .idea/
 *.iml
-.env
-*.p12
-*.jks
-backend/src/main/resources/application-local.yml
+.vscode/
