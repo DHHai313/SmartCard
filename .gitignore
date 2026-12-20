@@ -1,7 +1,11 @@
 target/
 .idea/
 *.iml
+node_modules/
+dist/
 .env
+backend/.env
+*.pem
 *.p12
 *.jks
 backend/src/main/resources/application-local.yml
