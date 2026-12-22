@@ -4,16 +4,11 @@ import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
 import java.util.Base64;
 
-/**
- * Chạy một lần khi dựng máy: java tools/GenKeys.java
- * Sinh backend/.env và backend/server-key.pem cho backend Spring Boot.
- */
+/** Chạy một lần khi dựng máy: java tools/GenKeys.java. Sinh .env và server-key.pem cho backend. */
 public class GenKeys {
     public static void main(String[] args) throws Exception {
-        Path backendDir = Path.of("backend");
-        Files.createDirectories(backendDir);
-        Path env = backendDir.resolve(".env");
-        Path pem = backendDir.resolve("server-key.pem");
+        Path env = Path.of("backend/.env");
+        Path pem = Path.of("backend/server-key.pem");
         if (Files.exists(env) || Files.exists(pem)) {
             // Ghi đè là mất PUK của mọi thẻ và không giải mã được dữ liệu cũ
             System.err.println("Đã có khóa rồi, không ghi đè.");

@@ -1,5 +1,6 @@
 package com.hospital.backend.card;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hospital.backend.common.ApiException;
 import com.hospital.backend.common.Audit;
 import com.hospital.backend.patient.PatientService;
@@ -14,11 +15,15 @@ import com.hospital.contract.StationApi.Command;
 import com.hospital.contract.StationApi.CompleteRequest;
 import com.hospital.contract.StationApi.CompleteResult;
 import com.hospital.contract.StationApi.Kind;
+import com.hospital.contract.StationApi.PinReply;
+import com.hospital.contract.StationApi.PinRequest;
 import com.hospital.contract.StationApi.Proof;
 import com.hospital.contract.StationApi.SyncRequest;
 import com.hospital.contract.TxType;
 import java.sql.Types;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.SqlParameterValue;
@@ -40,14 +45,16 @@ public class StationService {
     private final LedgerService ledger;
     private final PatientService patients;
     private final Audit audit;
+    private final ObjectMapper json;
 
     public StationService(JdbcTemplate db, SecretBox box, LedgerService ledger,
-                          PatientService patients, Audit audit) {
+                          PatientService patients, Audit audit, ObjectMapper json) {
         this.db = db;
         this.box = box;
         this.ledger = ledger;
         this.patients = patients;
         this.audit = audit;
+        this.json = json;
     }
 
     /** Lệnh đang chờ lâu nhất của quầy này, hoặc null. */
@@ -131,8 +138,24 @@ public class StationService {
             finishIssue(stationId, c, r);
             return new CompleteResult(null);
         }
-        if (c.kind() == Kind.CHECK_IN || c.kind() == Kind.RESET_PIN) {
-            db.update("UPDATE card_command SET status = 'DONE' WHERE id = ?", id);
+        if (c.kind() == Kind.CHECK_IN || c.kind() == Kind.RESET_PIN || c.kind() == Kind.CHANGE_PIN) {
+            db.update("UPDATE card_command SET status = 'DONE', pin_cipher = NULL WHERE id = ?", id);
+            return new CompleteResult(null);
+        }
+        if (c.kind() == Kind.VIEW) {
+            String resultJson = null;
+            if (r != null && r.cardProfile() != null) {
+                try {
+                    Map<String, Object> payload = new LinkedHashMap<>();
+                    payload.put("profile", r.cardProfile());
+                    payload.put("balance", r.balance());
+                    resultJson = json.writeValueAsString(payload);
+                } catch (Exception e) {
+                    throw new IllegalStateException("Không thể mã hóa JSON hồ sơ thẻ", e);
+                }
+            }
+            db.update("UPDATE card_command SET status = 'DONE', pin_cipher = NULL, result_json = ? WHERE id = ?",
+                    resultJson, id);
             return new CompleteResult(null);
         }
         CardRow card = cardById(c.cardId());
@@ -155,8 +178,9 @@ public class StationService {
         db.update("UPDATE card SET status = 'REPLACED' WHERE patient_id = ? AND status = 'LOCKED'", c.patientId());
         db.queryForList("SELECT id FROM card WHERE patient_id = ? AND status = 'REPLACED'", Long.class, c.patientId())
                 .forEach(old -> ledger.releaseUnfinished(old, "Thẻ đã bị thay"));
-        db.update("UPDATE card SET status = 'ACTIVE', public_key = ? WHERE id = ?",
-                new SqlParameterValue(Types.BINARY, r.publicKey()), card.id());
+        db.update("UPDATE card SET status = 'ACTIVE', public_key = ?, pin_key = ? WHERE id = ?",
+                new SqlParameterValue(Types.BINARY, r.publicKey()),
+                new SqlParameterValue(Types.BINARY, r.pinKey()), card.id());
         db.update("UPDATE card_command SET status = 'DONE' WHERE id = ?", c.id());
         audit.log("QUAY " + stationId, "THE_KICH_HOAT", card.code(), null);
     }
@@ -191,6 +215,57 @@ public class StationService {
             throw ApiException.conflict("Thẻ có số thứ tự cũ hơn sổ, cần kiểm tra thủ công");
         }
         ledger.releaseUnfinished(card.id(), "Thẻ chưa thực hiện lệnh này");
+    }
+
+    /** Trạm gửi bằng chứng thẻ thật + số ngẫu nhiên 16 byte để mở khung nhập PIN trên web bệnh nhân. */
+    @Transactional
+    public void pinRequest(long stationId, long id, PinRequest r) {
+        if (r == null || r.nonce() == null || r.nonce().length != 16) {
+            throw ApiException.badRequest("Thiếu số ngẫu nhiên 16 byte từ thẻ");
+        }
+        Row c = lock(stationId, id);
+        if (!"PENDING".equals(c.status()) || c.expired()) {
+            throw ApiException.conflict("Lệnh đã dùng hoặc đã hết hạn");
+        }
+        CardRow card = prove(stationId, r.proof());
+        if (c.cardId() != null && c.cardId() != card.id()) {
+            throw ApiException.conflict("Thẻ đang cắm không phải thẻ của lệnh này");
+        }
+        db.update("UPDATE card_command SET pin_state = 'WAITING', pin_nonce = ?, pin_cipher = NULL, "
+                        + "note = left(?, 200), card_id = coalesce(card_id, ?), patient_id = coalesce(patient_id, ?), "
+                        + "expires_at = now() + INTERVAL '2 minutes' WHERE id = ?",
+                new SqlParameterValue(Types.BINARY, r.nonce()), r.note(), card.id(), card.patientId(), id);
+    }
+
+    /** Trạm hỏi web bệnh nhân đã gửi bản mã PIN chưa. Bản mã chỉ trả đúng 1 lần rồi xóa. */
+    @Transactional
+    public PinReply pinPoll(long stationId, long id) {
+        Row c = lock(stationId, id);
+        Map<String, Object> row = db.queryForMap(
+                "SELECT pin_state, pin_cipher FROM card_command WHERE id = ?", id);
+        String state = (String) row.get("pin_state");
+        byte[] cipher = (byte[]) row.get("pin_cipher");
+        if ("REJECTED".equals(state)) {
+            return new PinReply("REJECTED", null);
+        }
+        if (!"PENDING".equals(c.status()) || c.expired()) {
+            return new PinReply("GONE", null);
+        }
+        if ("READY".equals(state) && cipher != null) {
+            db.update("UPDATE card_command SET pin_state = 'USED', pin_cipher = NULL WHERE id = ?", id);
+            return new PinReply("READY", cipher);
+        }
+        if ("WAITING".equals(state)) {
+            return new PinReply("WAITING", null);
+        }
+        return new PinReply("GONE", null);
+    }
+
+    /** Bệnh nhân không dùng web, chuyển sang nhập PIN trực tiếp tại quầy. */
+    @Transactional
+    public void pinLocal(long stationId, long id) {
+        lock(stationId, id);
+        db.update("UPDATE card_command SET pin_state = 'LOCAL', pin_nonce = NULL, pin_cipher = NULL WHERE id = ?", id);
     }
 
     // ---------- Phần chung ----------

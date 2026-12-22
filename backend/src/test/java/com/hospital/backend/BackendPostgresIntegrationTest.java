@@ -212,7 +212,7 @@ class BackendPostgresIntegrationTest {
         byte[] card1Pub = CardCrypto.modulus((RSAPublicKey) card1Keys.getPublic());
         Proof issueProof = signChallenge(cardCode1, card1Keys);
         ResponseEntity<CompleteResult> issueDone = stationCall("/api/station/commands/" + issueCmdId + "/complete",
-                HttpMethod.POST, new CompleteRequest(card1Pub, issueProof, null, null, null), CompleteResult.class);
+                HttpMethod.POST, new CompleteRequest(card1Pub, null, issueProof, null, null, null, null, null), CompleteResult.class);
         assertEquals(200, issueDone.getStatusCode().value());
 
         // 3. Nhân viên nạp 500 nghìn đồng
@@ -225,7 +225,7 @@ class BackendPostgresIntegrationTest {
         byte[] topupTx = new CardTx(TxType.TOPUP, cardCode1, 1, 500, 500, topupClaim.command().code()).encode();
         byte[] topupSig = CardCrypto.sign(card1Keys.getPrivate(), topupTx);
         stationCall("/api/station/commands/" + topupCmdId + "/complete", HttpMethod.POST,
-                new CompleteRequest(null, null, topupTx, topupSig, 1), CompleteResult.class);
+                new CompleteRequest(null, null, null, topupTx, topupSig, 1, null, null), CompleteResult.class);
 
         // 4. Tiếp nhận & Bác sĩ khám, kiểm tra cảnh báo dị ứng nhóm Penicillin
         long visitId = ((Number) exchange("/api/staff/visits", HttpMethod.POST,
@@ -248,8 +248,11 @@ class BackendPostgresIntegrationTest {
         // 5. Thanh toán thẻ (150 + 10 = 160), mô phỏng mất mạng trước complete -> khóa payCash -> sync hồi phục!
         long payCmdId = ((Number) exchange("/api/staff/pay-card", HttpMethod.POST,
                 new StaffController.AtStation(invoiceCode, stationId), staffToken, Map.class).getBody().get("commandId")).longValue();
+        assertEquals(payCmdId, listedPayment(invoiceCode, staffToken));
         stationCall("/api/station/commands/" + payCmdId + "/claim",
                 HttpMethod.POST, new ClaimRequest(signChallenge(cardCode1, card1Keys)), Claim.class);
+
+        assertEquals(payCmdId, listedPayment(invoiceCode, staffToken));
 
         // Hóa đơn đang PROCESSING, không cho thu tiền mặt
         assertEquals(409, exchange("/api/staff/pay-cash/" + invoiceCode, HttpMethod.POST,
@@ -271,7 +274,7 @@ class BackendPostgresIntegrationTest {
                 HttpMethod.POST, new ClaimRequest(signChallenge(cardCode1, card1Keys)), Claim.class).getBody();
         assertEquals(16, resetClaim.puk().length);
         stationCall("/api/station/commands/" + resetCmdId + "/complete", HttpMethod.POST,
-                new CompleteRequest(null, null, null, null, null), CompleteResult.class);
+                CompleteRequest.empty(), CompleteResult.class);
 
         // 7. Mất thẻ -> Bệnh nhân tự khóa -> Admin cấp lại thẻ 2 -> Nhân viên chuyển 340k sang thẻ 2 -> Thẻ 1 bị từ chối
         assertEquals(200, exchange("/api/me/card/lock", HttpMethod.POST, Map.of(), patientToken, Void.class)
@@ -288,7 +291,7 @@ class BackendPostgresIntegrationTest {
         KeyPair card2Keys = genCardRsa();
         byte[] card2Pub = CardCrypto.modulus((RSAPublicKey) card2Keys.getPublic());
         stationCall("/api/station/commands/" + reissueCmdId + "/complete", HttpMethod.POST,
-                new CompleteRequest(card2Pub, signChallenge(cardCode2, card2Keys), null, null, null), CompleteResult.class);
+                new CompleteRequest(card2Pub, null, signChallenge(cardCode2, card2Keys), null, null, null, null, null), CompleteResult.class);
 
         long transferCmdId = ((Number) exchange("/api/staff/transfer", HttpMethod.POST,
                 new StaffController.AtStation(bn, stationId), staffToken, Map.class).getBody().get("commandId")).longValue();
@@ -299,7 +302,7 @@ class BackendPostgresIntegrationTest {
         byte[] transferTx = new CardTx(TxType.TRANSFER, cardCode2, 1, 340, 340, transferClaim.command().code()).encode();
         byte[] transferSig = CardCrypto.sign(card2Keys.getPrivate(), transferTx);
         stationCall("/api/station/commands/" + transferCmdId + "/complete", HttpMethod.POST,
-                new CompleteRequest(null, null, transferTx, transferSig, 1), CompleteResult.class);
+                new CompleteRequest(null, null, null, transferTx, transferSig, 1, null, null), CompleteResult.class);
 
         // Thẻ cũ bị từ chối 403 khi gọi sync
         assertEquals(403, stationCall("/api/station/sync", HttpMethod.POST,
@@ -309,5 +312,11 @@ class BackendPostgresIntegrationTest {
         Map<?, ?> wallet = exchange("/api/me/wallet", HttpMethod.GET, null, patientToken, Map.class).getBody();
         assertEquals(cardCode2, wallet.get("cardCode"));
         assertEquals(340, wallet.get("balance"));
+    }
+
+    private long listedPayment(String code, String token) {
+        Map[] rows = exchange("/api/staff/invoices", HttpMethod.GET, null, token, Map[].class).getBody();
+        return java.util.Arrays.stream(rows).filter(row -> code.equals(row.get("code")))
+                .mapToLong(row -> ((Number) row.get("commandId")).longValue()).findFirst().orElseThrow();
     }
 }

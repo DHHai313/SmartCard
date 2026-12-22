@@ -34,7 +34,11 @@ public final class CardCrypto {
 
     /** BigInteger có thể thừa byte 0 ở đầu hoặc thiếu byte, nên phải chỉnh về đúng 256 byte. */
     public static byte[] modulus(RSAPublicKey key) {
-        byte[] raw = key.getModulus().toByteArray();
+        return modulus256(key.getModulus());
+    }
+
+    static byte[] modulus256(BigInteger value) {
+        byte[] raw = value.toByteArray();
         byte[] out = new byte[KEY_BYTES];
         int n = Math.min(raw.length, KEY_BYTES);
         System.arraycopy(raw, raw.length - n, out, KEY_BYTES - n, n);

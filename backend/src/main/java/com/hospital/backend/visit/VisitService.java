@@ -1,13 +1,17 @@
 package com.hospital.backend.visit;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hospital.backend.common.ApiException;
 import com.hospital.backend.common.Audit;
 import com.hospital.backend.patient.PatientService;
 import com.hospital.backend.security.SecretBox;
 import com.hospital.contract.CardProfile;
 import java.sql.Types;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.dao.DuplicateKeyException;
@@ -20,6 +24,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class VisitService {
     private static final int EXAM_FEE = 150; // tiền khám, 150.000 đồng
+    private static final DateTimeFormatter SAVED_FMT =
+            DateTimeFormatter.ofPattern("HH:mm:ss dd/MM/yyyy").withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
     public record Drug(long medicineId, int quantity, String dosage, String overrideReason) {
     }
@@ -31,12 +37,14 @@ public class VisitService {
     private final SecretBox box;
     private final PatientService patients;
     private final Audit audit;
+    private final ObjectMapper json;
 
-    public VisitService(JdbcTemplate db, SecretBox box, PatientService patients, Audit audit) {
+    public VisitService(JdbcTemplate db, SecretBox box, PatientService patients, Audit audit, ObjectMapper json) {
         this.db = db;
         this.box = box;
         this.patients = patients;
         this.audit = audit;
+        this.json = json;
     }
 
     /** Nhân viên tiếp nhận. Có thẻ hay quên thẻ đều đi qua đây. */
@@ -63,6 +71,48 @@ public class VisitService {
         String code = waitingPatient(visitId, false);
         audit.log(actor, "XEM_HO_SO", code, "lượt khám " + visitId);
         return patients.profile(code);
+    }
+
+    /** Lưu nháp lượt khám đang WAITING (không tạo hóa đơn). Trả thời điểm máy chủ đã lưu. */
+    @Transactional
+    public Map<String, Object> saveDraft(long visitId, Exam draft, long doctorId, String actor) {
+        waitingPatient(visitId, true);
+        try {
+            String raw = json.writeValueAsString(draft == null ? new Exam("", List.of(), "", "") : draft);
+            byte[] enc = box.encrypt(raw, "visit|" + visitId + "|draft");
+            java.sql.Timestamp ts = db.queryForObject(
+                    "UPDATE visit SET draft_enc = ?, draft_saved_at = now(), doctor_id = coalesce(doctor_id, ?) "
+                            + "WHERE id = ? RETURNING draft_saved_at",
+                    java.sql.Timestamp.class,
+                    new SqlParameterValue(Types.BINARY, enc), doctorId, visitId);
+            String savedAt = ts == null ? "" : SAVED_FMT.format(ts.toInstant());
+            return Map.of("savedAt", savedAt);
+        } catch (Exception e) {
+            throw new IllegalStateException("Không thể lưu nháp lượt khám", e);
+        }
+    }
+
+    /** Đọc bản nháp đã lưu của lượt khám đang WAITING. */
+    public Map<String, Object> loadDraft(long visitId) {
+        waitingPatient(visitId, false);
+        Map<String, Object> row = db.queryForMap(
+                "SELECT draft_enc, to_char(draft_saved_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI:SS DD/MM/YYYY') AS \"savedAt\" "
+                        + "FROM visit WHERE id = ?", visitId);
+        byte[] enc = (byte[]) row.get("draft_enc");
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("savedAt", row.get("savedAt"));
+        if (enc == null) {
+            out.put("draft", null);
+            return out;
+        }
+        try {
+            String raw = box.decrypt(enc, "visit|" + visitId + "|draft");
+            out.put("draft", json.readValue(raw, Exam.class));
+            return out;
+        } catch (Exception e) {
+            out.put("draft", null);
+            return out;
+        }
     }
 
     /** Lưu khám, kê đơn và tự lập hóa đơn trong cùng một transaction. */
@@ -104,7 +154,8 @@ public class VisitService {
             lines.add(new Object[]{name, d.quantity(), price});
             total = Math.addExact(total, Math.multiplyExact(price, d.quantity()));
         }
-        db.update("UPDATE visit SET status = 'WAIT_PAY', doctor_id = ?, diagnosis_enc = ? WHERE id = ?",
+        db.update("UPDATE visit SET status = 'WAIT_PAY', doctor_id = ?, diagnosis_enc = ?, "
+                        + "draft_enc = NULL, draft_saved_at = NULL WHERE id = ?",
                 doctorId,
                 new SqlParameterValue(Types.BINARY, box.encrypt(exam.diagnosis().strip(), "visit|" + visitId + "|diagnosis")),
                 visitId);

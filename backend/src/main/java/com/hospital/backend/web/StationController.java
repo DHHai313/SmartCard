@@ -8,6 +8,8 @@ import com.hospital.contract.StationApi.Command;
 import com.hospital.contract.StationApi.CompleteRequest;
 import com.hospital.contract.StationApi.CompleteResult;
 import com.hospital.contract.StationApi.FailRequest;
+import com.hospital.contract.StationApi.PinReply;
+import com.hospital.contract.StationApi.PinRequest;
 import com.hospital.contract.StationApi.SyncRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -63,5 +65,23 @@ public class StationController {
     @PostMapping("/sync")
     public void sync(@RequestHeader(value = KEY, required = false) String key, @RequestBody SyncRequest r) {
         service.sync(auth.require(key), r);
+    }
+
+    @PostMapping("/commands/{id}/pin-request")
+    public void pinRequest(@RequestHeader(value = KEY, required = false) String key,
+                           @PathVariable("id") long id, @RequestBody PinRequest r) {
+        service.pinRequest(auth.require(key), id, r);
+    }
+
+    @GetMapping("/commands/{id}/pin")
+    public PinReply pinPoll(@RequestHeader(value = KEY, required = false) String key,
+                            @PathVariable("id") long id) {
+        return service.pinPoll(auth.require(key), id);
+    }
+
+    @PostMapping("/commands/{id}/pin-local")
+    public void pinLocal(@RequestHeader(value = KEY, required = false) String key,
+                         @PathVariable("id") long id) {
+        service.pinLocal(auth.require(key), id);
     }
 }

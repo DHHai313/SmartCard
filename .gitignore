@@ -3,6 +3,8 @@ target/
 *.iml
 node_modules/
 dist/
+test-results/
+playwright-report/
 .env
 backend/.env
 *.pem

@@ -61,6 +61,18 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>com.hospital</groupId>
+            <artifactId>card-host</artifactId>
+            <version>3.0.0</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.hospital</groupId>
+            <artifactId>card-station</artifactId>
+            <version>3.0.0</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <!-- Kích hoạt profile -Pe2e sau khi Người A hoàn thành card-host và card-station -->

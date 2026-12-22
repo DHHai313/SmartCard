@@ -110,6 +110,20 @@ public class AccountService {
         return temp;
     }
 
+    /** Ngừng hoạt động hoặc kích hoạt lại tài khoản nhân sự (giữ nguyên tên trên bản ghi lịch sử). */
+    @Transactional
+    public void setActive(String username, boolean active, String actor) {
+        if (!active && username != null && username.equalsIgnoreCase(actor)) {
+            throw ApiException.conflict("Không thể tự ngừng hoạt động tài khoản đang đăng nhập");
+        }
+        int n = db.update("UPDATE account SET active = ? WHERE username = ? AND role <> 'PATIENT'",
+                active, username);
+        if (n == 0) {
+            throw ApiException.notFound("Không tìm thấy tài khoản nhân sự " + username);
+        }
+        audit.log(actor, active ? "KICH_HOAT_TAI_KHOAN" : "NGUNG_TAI_KHOAN", username, null);
+    }
+
     private static String randomPassword() {
         StringBuilder s = new StringBuilder();
         for (int i = 0; i < 10; i++) {

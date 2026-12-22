@@ -1,12 +1,18 @@
 package com.hospital.backend.card;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hospital.backend.common.ApiException;
 import com.hospital.backend.common.Audit;
 import com.hospital.contract.StationApi.Kind;
+import java.sql.Types;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.SqlParameterValue;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,11 +28,13 @@ public class CommandService {
     private final JdbcTemplate db;
     private final LedgerService ledger;
     private final Audit audit;
+    private final ObjectMapper json;
 
-    public CommandService(JdbcTemplate db, LedgerService ledger, Audit audit) {
+    public CommandService(JdbcTemplate db, LedgerService ledger, Audit audit, ObjectMapper json) {
         this.db = db;
         this.ledger = ledger;
         this.audit = audit;
+        this.json = json;
     }
 
     // ---------- Admin ----------
@@ -170,6 +178,119 @@ public class CommandService {
             throw ApiException.notFound("Không tìm thấy lệnh");
         }
         return r.get(0);
+    }
+
+    // ---------- Bệnh nhân (PIN trên web) ----------
+
+    /** Các yêu cầu đang chờ chính bệnh nhân này nhập PIN trên web. */
+    public List<Map<String, Object>> myPinRequests(long patientId) {
+        List<Map<String, Object>> rows = db.queryForList(
+                "SELECT c.id, c.kind, c.amount, c.code, c.note, s.name AS station, d.code AS card_code, "
+                        + "c.pin_nonce, d.pin_key, GREATEST(0, EXTRACT(EPOCH FROM (c.expires_at - now()))::int) AS seconds "
+                        + "FROM card_command c JOIN station s ON s.id = c.station_id JOIN card d ON d.id = c.card_id "
+                        + "WHERE c.patient_id = ? AND c.status = 'PENDING' AND c.pin_state = 'WAITING' "
+                        + "AND c.expires_at > now() ORDER BY c.id", patientId);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", r.get("id"));
+            item.put("kind", r.get("kind"));
+            item.put("amount", r.get("amount"));
+            item.put("code", r.get("code"));
+            item.put("note", r.get("note"));
+            item.put("station", r.get("station"));
+            item.put("cardCode", r.get("card_code"));
+            byte[] nonce = (byte[]) r.get("pin_nonce");
+            byte[] pinKey = (byte[]) r.get("pin_key");
+            item.put("nonce", nonce == null ? null : Base64.getEncoder().encodeToString(nonce));
+            item.put("pinKey", pinKey == null ? null : Base64.getEncoder().encodeToString(pinKey));
+            item.put("seconds", r.get("seconds"));
+            if ("PAY".equals(r.get("kind")) && r.get("code") != null) {
+                item.put("lines", db.queryForList(
+                        "SELECT ii.name, ii.quantity, ii.price FROM invoice_item ii "
+                                + "JOIN invoice i ON i.id = ii.invoice_id WHERE i.code = ? ORDER BY ii.id",
+                        r.get("code")));
+            }
+            out.add(item);
+        }
+        return out;
+    }
+
+    /** Nhận bản mã PIN 256 byte từ trình duyệt. Không giải mã, không ghi log. */
+    @Transactional
+    public void submitWebPin(long patientId, long id, String cipherBase64) {
+        if (cipherBase64 == null || cipherBase64.isBlank()) {
+            throw ApiException.badRequest("Thiếu bản mã PIN");
+        }
+        byte[] cipher;
+        try {
+            cipher = Base64.getDecoder().decode(cipherBase64);
+        } catch (IllegalArgumentException e) {
+            throw ApiException.badRequest("Bản mã PIN không đúng định dạng Base64");
+        }
+        if (cipher.length != 256) {
+            throw ApiException.badRequest("Bản mã PIN phải đúng 256 byte");
+        }
+        int n = db.update("UPDATE card_command SET pin_state = 'READY', pin_cipher = ? "
+                        + "WHERE id = ? AND patient_id = ? AND status = 'PENDING' AND pin_state = 'WAITING' "
+                        + "AND expires_at > now()",
+                new SqlParameterValue(Types.BINARY, cipher), id, patientId);
+        if (n == 0) {
+            throw ApiException.conflict("Yêu cầu nhập PIN đã hết hạn hoặc không còn chờ");
+        }
+    }
+
+    @Transactional
+    public void rejectWebPin(long patientId, long id) {
+        int n = db.update("UPDATE card_command SET pin_state = 'REJECTED', status = 'FAILED', "
+                        + "note = 'Bệnh nhân từ chối trên web', pin_cipher = NULL "
+                        + "WHERE id = ? AND patient_id = ? AND status = 'PENDING' AND pin_state = 'WAITING'",
+                id, patientId);
+        if (n == 0) {
+            throw ApiException.conflict("Yêu cầu không còn chờ xác nhận");
+        }
+    }
+
+    /** Bệnh nhân tự tạo lệnh đọc hồ sơ trong thẻ (VIEW) hoặc đổi PIN (CHANGE_PIN). */
+    @Transactional
+    public long createPatientCardRequest(long patientId, long accountId, String kindName, long stationId) {
+        if (!"VIEW".equals(kindName) && !"CHANGE_PIN".equals(kindName)) {
+            throw ApiException.badRequest("Chỉ hỗ trợ lệnh VIEW hoặc CHANGE_PIN");
+        }
+        List<Long> cardIds = db.queryForList(
+                "SELECT id FROM card WHERE patient_id = ? AND status = 'ACTIVE'", Long.class, patientId);
+        if (cardIds.isEmpty()) {
+            throw ApiException.conflict("Bạn chưa có thẻ đang hoạt động");
+        }
+        return insert(Kind.valueOf(kindName), stationId, patientId, cardIds.get(0), 0, null, accountId);
+    }
+
+    /** Trả tiến độ lệnh bệnh nhân tự tạo; với lệnh VIEW, xóa result_json ngay sau khi đọc 1 lần. */
+    @Transactional
+    public Map<String, Object> patientCardRequestStatus(long patientId, long id) {
+        List<Map<String, Object>> r = db.queryForList(
+                "SELECT id, kind, CASE WHEN status = 'PENDING' AND expires_at <= now() THEN 'EXPIRED' ELSE status END AS status, "
+                        + "note, result_json FROM card_command WHERE id = ? AND patient_id = ?",
+                id, patientId);
+        if (r.isEmpty()) {
+            throw ApiException.notFound("Không tìm thấy yêu cầu");
+        }
+        Map<String, Object> row = r.get(0);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", row.get("id"));
+        out.put("kind", row.get("kind"));
+        out.put("status", row.get("status"));
+        out.put("note", row.get("note"));
+        String resultJson = (String) row.get("result_json");
+        if (resultJson != null) {
+            db.update("UPDATE card_command SET result_json = NULL WHERE id = ?", id);
+            try {
+                out.put("card", json.readValue(resultJson, Map.class));
+            } catch (Exception ignored) {
+                out.put("card", null);
+            }
+        }
+        return out;
     }
 
     // ---------- Phần chung ----------

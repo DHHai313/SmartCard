@@ -4,8 +4,10 @@ import com.hospital.backend.account.AccountService;
 import com.hospital.backend.card.CommandService;
 import com.hospital.backend.security.Actor;
 import com.hospital.backend.view.ViewService;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -24,6 +26,9 @@ public class AdminController {
     public record NewAccount(String username, String fullName, String role) {
     }
 
+    public record ActiveFlag(boolean active) {
+    }
+
     private final CommandService commands;
     private final AccountService accounts;
     private final ViewService views;
@@ -32,6 +37,21 @@ public class AdminController {
         this.commands = commands;
         this.accounts = accounts;
         this.views = views;
+    }
+
+    @GetMapping("/dashboard")
+    public Map<String, Object> dashboard() {
+        return views.dashboard();
+    }
+
+    @GetMapping("/failed-commands")
+    public List<Map<String, Object>> failedCommands() {
+        return views.failedCommands();
+    }
+
+    @GetMapping("/cards/{patientCode}/history")
+    public List<Map<String, Object>> cardHistory(@PathVariable("patientCode") String code) {
+        return views.cardHistory(code);
     }
 
     @GetMapping("/pending-cards")
@@ -70,8 +90,20 @@ public class AdminController {
         return Map.of("tempPassword", accounts.resetPassword(username, false, me.username()));
     }
 
+    @PostMapping("/accounts/{username}/status")
+    public void setAccountStatus(@PathVariable("username") String username, @RequestBody ActiveFlag body,
+                                 @AuthenticationPrincipal Actor me) {
+        accounts.setActive(username, body != null && body.active(), me.username());
+    }
+
     @GetMapping("/audit")
-    public List<Map<String, Object>> audit(@RequestParam(value = "before", defaultValue = "9223372036854775807") long before) {
-        return views.audit(before);
+    public List<Map<String, Object>> audit(
+            @RequestParam(value = "before", defaultValue = "9223372036854775807") long before,
+            @RequestParam(value = "actor", required = false) String actor,
+            @RequestParam(value = "action", required = false) String action,
+            @RequestParam(value = "target", required = false) String target,
+            @RequestParam(value = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(value = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        return views.audit(before, actor, action, target, from, to);
     }
 }
